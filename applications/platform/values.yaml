@@ -1,0 +1,51 @@
+repoUrl: https://github.com/os2ai/helm-deployments.git
+
+apps:
+  - name: argo-cd
+    project: argo-cd
+    namespace: argo-cd
+    automated: true
+
+  - name: traefik
+    project: traefik
+    namespace: traefik
+    automated: true
+
+  - name: cert-manager
+    project: cert-manager
+    namespace: cert-manager
+    automated: true
+
+  - name: sealed-secrets
+    project: sealed-secrets
+    namespace: kube-system
+    automated: true
+
+  # Observability
+  - name: prometheus-stack
+    project: monitoring
+    namespace: monitoring
+    automated: false
+    syncOptions:
+      - ServerSideApply=true
+
+  - name: tempo
+    project: tempo
+    namespace: monitoring
+    automated: true
+    valueFiles:
+      - values.yaml
+
+  - name: alloy
+    project: alloy
+    namespace: monitoring
+    automated: true
+    valueFiles:
+      - values.yaml
+
+  - name: loki
+    project: loki
+    namespace: monitoring
+    automated: true
+    valueFiles:
+      - values.yaml

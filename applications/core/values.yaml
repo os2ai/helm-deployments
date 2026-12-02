@@ -1,35 +1,8 @@
 repoUrl: https://github.com/os2ai/helm-deployments.git
 
 apps:
-  # Basic setup
-  - name: argo-cd-resources
-    project: argo-cd
-    namespace: argo-cd
-    automated: true
-
-  - name: argo-cd
-    project: argo-cd
-    namespace: argo-cd
-    automated: true
-
   - name: cluster-resources
     project: cluster-resources
-    namespace: kube-system
-    automated: true
-
-  ## Ingress and basic requirements
-  - name: traefik
-    project: traefik
-    namespace: traefik
-    automated: true
-
-  - name: cert-manager
-    project: cert-manager
-    namespace: cert-manager
-    automated: true
-
-  - name: sealed-secrets
-    project: sealed-secrets
     namespace: kube-system
     automated: true
 
@@ -52,35 +25,6 @@ apps:
     automated: true
     syncOptions:
       - ServerSideApply=true
-
-  # Observability
-  - name: prometheus-stack
-    project: monitoring
-    namespace: monitoring
-    automated: false
-    syncOptions:
-      - ServerSideApply=true
-
-  - name: tempo
-    project: tempo
-    namespace: monitoring
-    automated: true
-    valueFiles:
-      - values.yaml
-
-  - name: alloy
-    project: alloy
-    namespace: monitoring
-    automated: true
-    valueFiles:
-      - values.yaml
-
-  - name: loki
-    project: loki
-    namespace: monitoring
-    automated: true
-    valueFiles:
-      - values.yaml
 
   # OS2ai applications
   - name: openwebui
