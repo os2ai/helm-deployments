@@ -1,6 +1,0 @@
-os2ai-core:
-  domain: <FQDN>
-  vllm:
-    override: {}
-  litellm:
-    override: {}

@@ -1,5 +1,0 @@
-os2ai-platform:
-  grafana:
-    override: {}
-  loki:
-    override: {}

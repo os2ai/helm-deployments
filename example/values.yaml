@@ -1,0 +1,9 @@
+domain: <FQDN>
+core:
+  vllm:
+    override: {}
+  litellm:
+    override: {}
+platform:
+  grafana:
+    override: {}
