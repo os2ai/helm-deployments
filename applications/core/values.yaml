@@ -1,96 +1,17 @@
-repoUrl: https://github.com/os2ai/helm-deployments.git
+domain:
+repoURL:
+targetRevision:
 
-apps:
-  - name: cluster-resources
-    project: cluster-resources
-    namespace: kube-system
-    automated: true
-
-  - name: template-controller
-    project: template-controller
-    namespace: template-controller
-    automated: true
-
-  ## Storage
-  - name: cloudnative-pg-operator
-    project: cloudnative-pg-operator
-    namespace: cloudnative-pg-operator
-    automated: true
-    syncOptions:
-      - ServerSideApply=true
-
-  - name: redis-operator
-    project: redis-operator
-    namespace: redis-operator
-    automated: true
-    syncOptions:
-      - ServerSideApply=true
-
-  # OS2ai applications
-  - name: openwebui
-    project: openwebui
-    namespace: openwebui
-    automated: false
-    valueFiles:
-      - cloudnative-pg-values.yaml
-      - qdrant-values.yaml
-      - values.yaml
-
-  - name: litellm
-    project: litellm
-    namespace: litellm
-    automated: false
-    valueFiles:
-      - litellm-values.yaml
-      - cloudnative-pg-values.yaml
-
-  - name: tika
-    project: tika
-    namespace: tika
-    automated: true
-    valueFiles:
-      - values.yaml
-
-  - name: doc-ingestion
-    project: doc-ingestion
-    namespace: doc-ingestion
-    automated: false
-    valueFiles:
-      - values.yaml
-
-  - name: vllm
-    project: vllm
-    namespace: vllm
-    automated: false
-    valueFiles:
-      - values.yaml
-
-  # Optional but recommended
-  - name: searxng
-    project: searxng
-    namespace: searxng
-    automated: false
-    valueFiles:
-      - values.yaml
-
-  - name: keycloak-operator
-    project: keycloak-operator
-    namespace: keycloak-operator
-    automated: true
-    valueFiles:
-      - values.yaml
-
-  - name: adgangskomponent
-    project: adgangskomponent
-    namespace: adgangskomponent
-    automated: false
-    valueFiles:
-      - cloudnative-pg-values.yaml
-      - adgangskomponent-values.yaml
-
-  - name: search-agent
-    project: search-agent
-    namespace: search-agent
-    automated: true
-    valueFiles:
-      - values.yaml
+cluster-resources: {}
+template-controller: {}
+cloudnative-pg-operator: {}
+redis-operator: {}
+openwebui: {}
+litellm: {}
+tika: {}
+doc-ingestion: {}
+vllm: {}
+searxng: {}
+keycloak-operator: {}
+adgangskomponent: {}
+search-agent: {}

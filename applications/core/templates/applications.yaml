@@ -1,4 +1,37 @@
-{{- range $.Values.apps }}
+{{- $appDefs := .Files.Get "applications.yaml" | fromYamlArray }}
+
+{{- range $appDefs }}
+{{- $appValues := index $.Values .name | default dict -}}
+{{- if and $appValues $appValues.enabled }}
+{{- $defaultValues := dict "domain" $.Values.domain "repoURL" $.Values.repoURL "targetRevision" $.Values.targetRevision }}
+{{- $mergedValues := merge (deepCopy $appValues) $defaultValues }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ .name }}
+  namespace: argo-cd
+spec:
+  destinations:
+  - name: in-cluster
+    namespace: {{ .namespace }}
+    server: https://kubernetes.default.svc
+  {{- range $destination := .extraDestinations }}
+  - name: in-cluster
+    namespace: {{ $destination }}
+    server: https://kubernetes.default.svc
+  {{- end }}
+  clusterResourceWhitelist:
+    {{- .clusterResourceWhitelist | default list | toYaml | nindent 4 }}
+  {{- if not .noNamespaceWhitelist }}
+  namespaceResourceWhitelist:
+  - group: '*'
+    kind: '*'
+  {{- end }}
+  orphanedResources:
+    warn: false
+  sourceRepos:
+  - {{ $mergedValues.repoURL }} # git repository
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -8,9 +41,9 @@ metadata:
 spec:
   project: {{ .project }}
   source:
-    repoURL: {{ $.Values.repoUrl }}
+    repoURL: {{ $mergedValues.repoURL }}
     path: applications/{{ .path | default .name }}
-    targetRevision: HEAD
+    targetRevision: {{ $mergedValues.targetRevision }}
     {{- if .directoryRecurse }}
     directory:
       recurse: {{ .directoryRecurse }}
@@ -22,6 +55,8 @@ spec:
       {{- if .valueFiles }}
       valueFiles: {{ .valueFiles | toYaml | nindent 8}}
       {{-  end }}
+      valuesObject:
+        {{- toYaml $mergedValues | nindent 8 }}
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ .namespace }}
@@ -37,4 +72,5 @@ spec:
     {{- range .syncOptions }}
       - {{ . }}
     {{- end }}
+{{- end }}
 {{- end }}
