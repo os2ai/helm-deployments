@@ -15,7 +15,7 @@ spec:
     targetRevision: {{ $mergedValues.targetRevision }}
     helm:
       valuesObject:
-        {{- toYaml $mergedValues | nindent 8 -}}
+        {{- toYaml $mergedValues | nindent 8 }}
   destination:
     server: https://kubernetes.default.svc
     namespace: argo-cd
