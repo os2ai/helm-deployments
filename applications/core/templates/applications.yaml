@@ -2,9 +2,12 @@
 
 {{- range $appDefs }}
 {{- $appValues := index $.Values .name | default dict -}}
-{{- if and $appValues $appValues.enabled }}
+{{- if ne ($appValues.enabled | toString) "false" }}
 {{- $defaultValues := dict "domain" $.Values.domain "repoURL" $.Values.repoURL "targetRevision" $.Values.targetRevision }}
 {{- $mergedValues := merge (deepCopy $appValues) $defaultValues }}
+{{- $override := index $appValues "override" | default dict }}
+{{- $mergedValues = merge (deepCopy $override) $mergedValues }}
+{{- $mergedValues = unset $mergedValues "override" }}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
