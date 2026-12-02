@@ -113,9 +113,9 @@ apps:
 ` -}}
 
 {{- range $appDefs.apps }}
-{{- $appValues := index .Values .name | default dict -}}
+{{- $appValues := index $.Values .name | default dict -}}
 {{- if and $appValues $appValues.enabled }}
-{{- $defaultValues := dict "domain" .Values.domain "repoURL" .Values.repoURL "targetRevision" .Values.targetRevision }}
+{{- $defaultValues := dict "domain" $.Values.domain "repoURL" $.Values.repoURL "targetRevision" $.Values.targetRevision }}
 {{- $mergedValues := merge (deepCopy $appValues) $defaultValues }}
 ---
 apiVersion: argoproj.io/v1alpha1
