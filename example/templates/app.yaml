@@ -11,7 +11,7 @@ spec:
     targetRevision: HEAD # TODO: pin
     helm:
       valueFiles:
-      - $gitops/values.yaml
+      - $gitops/example/values.yaml
   - repoURL: https://github.com/os2ai/helm-deployments.git
     path: example
     targetRevision: HEAD # This is a self-reference to this location, should probably be HEAD.
