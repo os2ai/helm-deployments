@@ -30,12 +30,17 @@ metadata:
   namespace: os2ai
 spec:
   project: os2ai
-  source:
-    repoURL: https://github.com/os2ai/helm-deployments.git
+  sources:
+  - repoURL: https://github.com/os2ai/helm-deployments.git
     path: applications/platform
     targetRevision: HEAD # TODO: pin
     helm:
-      valueFiles: values.yaml
+      valueFiles:
+      - $gitops/platform-values.yaml
+  - repoURL: https://github.com/os2ai/helm-deployments.git
+    path: example
+    targetRevision: HEAD # This is a self-reference to this location, should probably be HEAD.
+    ref: gitops
   destination:
     server: https://kubernetes.default.svc
     namespace: os2ai
@@ -50,12 +55,17 @@ metadata:
   namespace: os2ai
 spec:
   project: os2ai
-  source:
-    repoURL: https://github.com/os2ai/helm-deployments.git
+  sources:
+  - repoURL: https://github.com/os2ai/helm-deployments.git
     path: applications/core
     targetRevision: HEAD # TODO: pin
     helm:
-      valueFiles: values.yaml
+      valueFiles:
+      - $gitops/core-values.yaml
+  - repoURL: https://github.com/os2ai/helm-deployments.git
+    path: example
+    targetRevision: HEAD # This is a self-reference to this location, should probably be HEAD.
+    ref: gitops
   destination:
     server: https://kubernetes.default.svc
     namespace: os2ai
