@@ -1,4 +1,147 @@
-{{- range $.Values.apps }}
+{{- $appDefs := fromYaml `
+apps:
+  - name: argo-cd
+    namespace: argo-cd
+    automated: true
+    clusterResourceWhitelist:
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+
+  - name: traefik
+    namespace: traefik
+    automated: true
+    clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    - group: networking.k8s.io
+      kind: IngressClass
+
+  - name: cert-manager
+    namespace: cert-manager
+    destinations:
+    - kube-system
+    automated: true
+    clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+    - group: cert-manager.io
+      kind: ClusterIssuer
+
+  - name: sealed-secrets
+    namespace: kube-system
+    automated: true
+    clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+
+  # Observability
+  - name: prometheus-stack
+    namespace: monitoring
+    destinations:
+    - kube-system
+    automated: false
+    syncOptions:
+      - ServerSideApply=true
+    clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+
+  - name: tempo
+    namespace: monitoring
+    automated: true
+    valueFiles:
+      - values.yaml
+    clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+
+  - name: alloy
+    namespace: monitoring
+    automated: true
+    valueFiles:
+      - values.yaml
+    clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+
+  - name: loki
+    namespace: monitoring
+    automated: true
+    valueFiles:
+      - values.yaml
+    clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+` -}}
+
+{{- range $appDefs.apps }}
+{{- $appValues := index .Values .name | default dict -}}
+{{- if and $appValues $appValues.enabled }}
+{{- $defaultValues := dict "domain" .Values.domain "repoURL" .Values.repoURL "targetRevision" .Values.targetRevision }}
+{{- $mergedValues := merge (deepCopy $appValues) $defaultValues }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ .name }}
+  namespace: argo-cd
+spec:
+  destinations:
+  - name: in-cluster
+    namespace: {{ .namespace }}
+    server: https://kubernetes.default.svc
+  {{- range $destination := .destinations }}
+  - name: in-cluster
+    namespace: {{ $destination }}
+    server: https://kubernetes.default.svc
+  {{- end }}
+  clusterResourceWhitelist:
+    {{- .clusterResourceWhitelist | default list | toYaml | nindent 4 }}
+  namespaceResourceWhitelist:
+  - group: '*'
+    kind: '*'
+  orphanedResources:
+    warn: false
+  sourceRepos:
+  - {{ $mergedValues.repoURL }}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -6,22 +149,21 @@ metadata:
   name: {{ .name }}
   namespace: argo-cd
 spec:
-  project: {{ .project }}
+  project: {{ .name }}
   source:
-    repoURL: {{ $.Values.repoUrl }}
+    repoURL: {{ $mergedValues.repoURL }}
     path: applications/{{ .path | default .name }}
-    targetRevision: HEAD
+    targetRevision: {{ $mergedValues.targetRevision }}
     {{- if .directoryRecurse }}
     directory:
       recurse: {{ .directoryRecurse }}
     {{- end }}
     helm:
-      {{- if .releaseName }}
-      releaseName: {{ .releaseName }}
+      {{- if $mergedValues.releaseName }}
+      releaseName: {{ $mergedValues.releaseName }}
       {{- end }}
-      {{- if .valueFiles }}
-      valueFiles: {{ .valueFiles | toYaml | nindent 8}}
-      {{-  end }}
+      valuesObject:
+        {{- toYaml $mergedValues | nindent 8 }}
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ .namespace }}
@@ -37,4 +179,5 @@ spec:
     {{- range .syncOptions }}
       - {{ . }}
     {{- end }}
+{{- end }}
 {{- end }}

@@ -2,7 +2,7 @@ apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: os2ai
-  namespace: os2ai
+  namespace: argo-cd
 spec:
   project: os2ai
   sources:
@@ -18,7 +18,7 @@ spec:
     ref: gitops
   destination:
     server: https://kubernetes.default.svc
-    namespace: os2ai
+    namespace: argo-cd
   syncPolicy:
     syncOptions:
       - CreateNamespace=true
