@@ -152,7 +152,7 @@ spec:
   project: {{ .name }}
   source:
     repoURL: {{ $mergedValues.repoURL }}
-    path: applications/{{ .path | default .name }}
+    path: applications/{{ $mergedValues.path | default .path | default .name }}
     targetRevision: {{ $mergedValues.targetRevision }}
     {{- if .directoryRecurse }}
     directory:
