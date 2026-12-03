@@ -1,4 +1,5 @@
-{{- $appDefs := fromYaml `
+{{- $argoCdValues := merge (deepCopy (index $.Values "argo-cd")) (dict "domain" (print "argocd." $.Values.domain)) -}}
+{{- $appDefs := fromYaml (print `
 apps:
   - name: argo-cd
     namespace: argo-cd
@@ -10,6 +11,10 @@ apps:
       kind: ClusterRole
     - group: rbac.authorization.k8s.io
       kind: ClusterRoleBinding
+    valuesObject:` (ternary (print `
+      global:
+        domain: ` $argoCdValues.domain `
+`) " {}" $argoCdValues.domain) `
 
   - name: traefik
     namespace: traefik
@@ -110,7 +115,7 @@ apps:
     clusterResourceWhitelist:
     - group: ''
       kind: Namespace
-` -}}
+`) -}}
 
 {{- range $appDefs.apps }}
 {{- $appValues := index $.Values .name | default dict -}}
@@ -163,7 +168,7 @@ spec:
       releaseName: {{ $mergedValues.releaseName }}
       {{- end }}
       valuesObject:
-        {{- toYaml $mergedValues | nindent 8 }}
+        {{- toYaml (merge $mergedValues.override (default dict .valuesObject)) | nindent 8 }}
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ .namespace }}
