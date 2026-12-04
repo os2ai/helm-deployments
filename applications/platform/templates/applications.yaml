@@ -1,0 +1,84 @@
+{{- $tplValues := dict
+    "default" (dict
+      "domain" $.Values.domain
+    )
+    "argoCd" (index $.Values "argo-cd")
+    "traefik" (index $.Values "traefik")
+    "certManager" (index $.Values "cert-manager")
+    "sealedSecrets" (index $.Values "sealed-secrets")
+    "prometheusStack" (index $.Values "prometheus-stack")
+    "tempo" (index $.Values "tempo")
+    "alloy" (index $.Values "alloy")
+    "loki" (index $.Values "loki")
+-}}
+{{- $appDefs := .Files.Get "applications.yaml" | tpl $tplValues | fromYamlArray -}}
+
+{{- range $appDefs.apps }}
+{{- $appValues := index $.Values .name | default dict -}}
+{{- if $appValues.enabled }}
+{{- $defaultValues := dict "domain" $.Values.domain "repoURL" $.Values.repoURL "targetRevision" $.Values.targetRevision }}
+{{- $mergedValues := merge (deepCopy $appValues) $defaultValues }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ .name }}
+  namespace: argo-cd
+spec:
+  destinations:
+  - name: in-cluster
+    namespace: {{ .namespace }}
+    server: https://kubernetes.default.svc
+  {{- range $destination := .destinations }}
+  - name: in-cluster
+    namespace: {{ $destination }}
+    server: https://kubernetes.default.svc
+  {{- end }}
+  clusterResourceWhitelist:
+    {{- .clusterResourceWhitelist | default list | toYaml | nindent 4 }}
+  namespaceResourceWhitelist:
+  - group: '*'
+    kind: '*'
+  orphanedResources:
+    warn: false
+  sourceRepos:
+  - {{ $mergedValues.repoURL }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ .name }}
+  namespace: argo-cd
+spec:
+  project: {{ .name }}
+  source:
+    repoURL: {{ $mergedValues.repoURL }}
+    path: applications/{{ $mergedValues.path | default .path | default .name }}
+    targetRevision: {{ $mergedValues.targetRevision }}
+    {{- if .directoryRecurse }}
+    directory:
+      recurse: {{ .directoryRecurse }}
+    {{- end }}
+    helm:
+      {{- if $mergedValues.releaseName }}
+      releaseName: {{ $mergedValues.releaseName }}
+      {{- end }}
+      valuesObject:
+        {{- toYaml (merge $mergedValues.override (default dict .valuesObject)) | nindent 8 }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .namespace }}
+  {{- if .ignoreDifferences }}
+  ignoreDifferences: {{ .ignoreDifferences | toYaml | nindent 4 }}
+  {{- end }}
+  syncPolicy:
+    {{- if .automated }}
+    automated: {}
+    {{- end }}
+    syncOptions:
+      - CreateNamespace=true
+    {{- range .syncOptions }}
+      - {{ . }}
+    {{- end }}
+{{- end }}
+{{- end }}

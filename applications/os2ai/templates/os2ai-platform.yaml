@@ -1,0 +1,25 @@
+{{- $platformValues := .Values.platform | default dict }}
+{{- if $platformValues.enabled }}
+{{- $defaultValues := dict "domain" .Values.domain "repoURL" .Values.repoURL "targetRevision" .Values.targetRevision }}
+{{- $mergedValues := merge (deepCopy $platformValues) $defaultValues }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: os2ai-platform
+  namespace: argo-cd
+spec:
+  project: os2ai
+  source:
+    repoURL: {{ $mergedValues.repoURL }}
+    path: {{ $mergedValues.path }}
+    targetRevision: {{ $mergedValues.targetRevision }}
+    helm:
+      valuesObject:
+        {{- toYaml $mergedValues | nindent 8 }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-cd
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+{{- end }}

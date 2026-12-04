@@ -11,3 +11,6 @@
 # Protected download sealed secret public certificates.
 *.pem
 **/*.pem
+
+# Ignore helm-unittest related files.
+**/__snapshots__

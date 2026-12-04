@@ -1,19 +1,14 @@
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
-  name: keycloak-operator
+  name: os2ai
   namespace: argo-cd
 spec:
   destinations:
   - name: in-cluster
-    namespace: keycloak-operator
-    server: https://kubernetes.default.svc
-  - name: in-cluster
-    namespace: adgangskomponent
+    namespace: argo-cd
     server: https://kubernetes.default.svc
   clusterResourceWhitelist:
-  - group: ''
-    kind: Namespace
   - group: apiextensions.k8s.io
     kind: CustomResourceDefinition
   - group: rbac.authorization.k8s.io
@@ -26,4 +21,4 @@ spec:
   orphanedResources:
     warn: false
   sourceRepos:
-  - {{ .Values.repoUrl }} # git repository
+  - https://github.com/os2ai/helm-deployments.git

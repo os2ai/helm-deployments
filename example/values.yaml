@@ -1,0 +1,14 @@
+domain: <FQDN>
+
+platform:
+  argo-cd:
+    enabled: true # platform apps are opt-in (enabled: true required).
+  traefik:
+    enabled: true
+
+core:
+  litellm:
+    override:
+      replicaCount: 2
+  vllm:
+    enabled: false # core apps are opt-out (enabled: false required).

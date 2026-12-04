@@ -1,0 +1,10 @@
+repoURL:
+
+argo-cd: {}
+traefik: {}
+cert-manager: {}
+sealed-secrets: {}
+prometheus-stack: {}
+tempo: {}
+alloy: {}
+loki: {}

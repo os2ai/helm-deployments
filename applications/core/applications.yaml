@@ -1,0 +1,162 @@
+- name: cluster-resources
+  project: cluster-resources
+  namespace: kube-system
+  automated: true
+  noNamespaceWhitelist: true
+  clusterResourceWhitelist:
+  - group: storage.k8s.io
+    kind: StorageClass
+
+- name: template-controller
+  project: template-controller
+  namespace: template-controller
+  automated: true
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  - group: apiextensions.k8s.io
+    kind: CustomResourceDefinition
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRole
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRoleBinding
+
+- name: cloudnative-pg-operator
+  project: cloudnative-pg-operator
+  namespace: cloudnative-pg-operator
+  automated: true
+  syncOptions:
+    - ServerSideApply=true
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  - group: apiextensions.k8s.io
+    kind: CustomResourceDefinition
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRole
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRoleBinding
+  - group: admissionregistration.k8s.io
+    kind: MutatingWebhookConfiguration
+  - group: admissionregistration.k8s.io
+    kind: ValidatingWebhookConfiguration
+
+- name: redis-operator
+  project: redis-operator
+  namespace: redis-operator
+  automated: true
+  syncOptions:
+    - ServerSideApply=true
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  - group: apiextensions.k8s.io
+    kind: CustomResourceDefinition
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRole
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRoleBinding
+
+- name: openwebui
+  project: openwebui
+  namespace: openwebui
+  automated: false
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  valueFiles:
+    - cloudnative-pg-values.yaml
+    - qdrant-values.yaml
+    - values.yaml
+
+- name: litellm
+  project: litellm
+  namespace: litellm
+  automated: false
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  valueFiles:
+    - litellm-values.yaml
+    - cloudnative-pg-values.yaml
+
+- name: tika
+  project: tika
+  namespace: tika
+  automated: true
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  valueFiles:
+    - values.yaml
+
+- name: doc-ingestion
+  project: doc-ingestion
+  namespace: doc-ingestion
+  automated: false
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  valueFiles:
+    - values.yaml
+
+- name: vllm
+  project: vllm
+  namespace: vllm
+  automated: false
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  - group: apiextensions.k8s.io
+    kind: CustomResourceDefinition
+  valueFiles:
+    - values.yaml
+
+- name: searxng
+  project: searxng
+  namespace: searxng
+  automated: false
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  valueFiles:
+    - values.yaml
+
+- name: keycloak-operator
+  project: keycloak-operator
+  namespace: keycloak-operator
+  automated: true
+  extraDestinations:
+    - adgangskomponent
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  - group: apiextensions.k8s.io
+    kind: CustomResourceDefinition
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRole
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRoleBinding
+  valueFiles:
+    - values.yaml
+
+- name: adgangskomponent
+  project: adgangskomponent
+  namespace: adgangskomponent
+  automated: false
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  valueFiles:
+    - cloudnative-pg-values.yaml
+    - adgangskomponent-values.yaml
+
+- name: search-agent
+  project: search-agent
+  namespace: search-agent
+  automated: true
+  clusterResourceWhitelist:
+  - group: ''
+    kind: Namespace
+  valueFiles:
+    - values.yaml

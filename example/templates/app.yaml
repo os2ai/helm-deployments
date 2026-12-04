@@ -1,0 +1,24 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: os2ai
+  namespace: argo-cd
+spec:
+  project: os2ai
+  sources:
+  - repoURL: https://github.com/os2ai/helm-deployments.git
+    path: applications/os2ai
+    targetRevision: HEAD # TODO: pin
+    helm:
+      valueFiles:
+      - $gitops/example/values.yaml
+  - repoURL: https://github.com/os2ai/helm-deployments.git
+    path: example
+    targetRevision: HEAD # This is a self-reference to this location, should probably be HEAD.
+    ref: gitops
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-cd
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true

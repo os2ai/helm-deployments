@@ -1,0 +1,10 @@
+repoURL: https://github.com/os2ai/helm-deployments.git
+targetRevision: HEAD
+# TODO: do a schema require of .domain https://helm.sh/docs/topics/charts/#schema-files
+domain:
+platform:
+  enabled: true
+  path: applications/platform
+core:
+  enabled: true
+  path: applications/core
