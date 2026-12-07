@@ -1,6 +1,6 @@
 repoURL: https://github.com/os2ai/helm-deployments.git
 targetRevision: feat/core-platform-separation-issue-66
-domain: <FQDN>
+domain: komm19.computerome-k8s.dk
 platform:
   enabled: true
   path: applications/platform
