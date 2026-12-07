@@ -110,7 +110,4 @@ if [ "$DRY_RUN" = 0 ]; then
   $KUBECTL rollout status deploy/argo-cd-argocd-server -n argo-cd --timeout=300s
 fi
 
-echo "# helm template example (os2ai Application + project)"
-helm template os2ai example | apply "example"
-
 echo "# done. ArgoCD takes over from here"

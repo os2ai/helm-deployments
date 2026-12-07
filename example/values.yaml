@@ -1,14 +1,8 @@
-domain: <FQDN>
+domain: komm19.computerome-k8s.dk
+targetRevision: feat/core-platform-separation-issue-66
 
 platform:
-  argo-cd:
-    enabled: true # platform apps are opt-in (enabled: true required).
-  traefik:
-    enabled: true
+  enabled: true
 
 core:
-  litellm:
-    override:
-      replicaCount: 2
-  vllm:
-    enabled: false # core apps are opt-out (enabled: false required).
+  enabled: true
