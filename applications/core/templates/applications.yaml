@@ -1,4 +1,5 @@
-{{- $appDefs := .Files.Get "applications.yaml" | fromYamlArray }}
+{{- $appDefsYaml := .Files.Get "applications.yaml" }}
+{{- $appDefs := tpl $appDefsYaml $ | fromYamlArray }}
 
 {{- range $appDefs }}
 {{- $appValues := index $.Values .name | default dict -}}

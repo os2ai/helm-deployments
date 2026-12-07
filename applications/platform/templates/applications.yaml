@@ -1,23 +1,14 @@
-{{- $tplValues := dict
-    "default" (dict
-      "domain" $.Values.domain
-    )
-    "argoCd" (index $.Values "argo-cd")
-    "traefik" (index $.Values "traefik")
-    "certManager" (index $.Values "cert-manager")
-    "sealedSecrets" (index $.Values "sealed-secrets")
-    "prometheusStack" (index $.Values "prometheus-stack")
-    "tempo" (index $.Values "tempo")
-    "alloy" (index $.Values "alloy")
-    "loki" (index $.Values "loki")
--}}
-{{- $appDefs := .Files.Get "applications.yaml" | tpl $tplValues | fromYamlArray -}}
+{{- $appDefsYaml := .Files.Get "applications.yaml" }}
+{{- $appDefs := tpl $appDefsYaml $ | fromYamlArray }}
 
-{{- range $appDefs.apps }}
+{{- range $appDefs }}
 {{- $appValues := index $.Values .name | default dict -}}
-{{- if $appValues.enabled }}
+{{- if ne ($appValues.enabled | toString) "false" }}
 {{- $defaultValues := dict "domain" $.Values.domain "repoURL" $.Values.repoURL "targetRevision" $.Values.targetRevision }}
 {{- $mergedValues := merge (deepCopy $appValues) $defaultValues }}
+{{- $override := index $appValues "override" | default dict }}
+{{- $mergedValues = merge (deepCopy $override) $mergedValues }}
+{{- $mergedValues = unset $mergedValues "override" }}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
@@ -64,7 +55,7 @@ spec:
       releaseName: {{ $mergedValues.releaseName }}
       {{- end }}
       valuesObject:
-        {{- toYaml (merge $mergedValues.override (default dict .valuesObject)) | nindent 8 }}
+        {{- toYaml (merge (default dict $mergedValues.override) (default dict .valuesObject)) | nindent 8 }}
   destination:
     server: https://kubernetes.default.svc
     namespace: {{ .namespace }}
