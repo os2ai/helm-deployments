@@ -8,13 +8,13 @@ spec:
   sources:
   - repoURL: https://github.com/os2ai/helm-deployments.git
     path: applications/os2ai
-    targetRevision: HEAD # TODO: pin
+    targetRevision: {{ .Values.targetRevision | default "HEAD" }}
     helm:
       valueFiles:
       - $gitops/example/values.yaml
   - repoURL: https://github.com/os2ai/helm-deployments.git
     path: example
-    targetRevision: HEAD # This is a self-reference to this location, should probably be HEAD.
+    targetRevision: {{ .Values.targetRevision | default "HEAD" }}
     ref: gitops
   destination:
     server: https://kubernetes.default.svc

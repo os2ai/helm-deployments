@@ -1,30 +1,38 @@
 # Bootstrapping
 
-To bootstrap, first template out argo-cd and apply to cluster. Probably also sealed-secrets.
-
-Then emplate out this chart as os2ai:
-
-helm template os2ai . | kubectl apply -f -
-
-That pulls the lynchpin, argo-cd picks up this application, renders out sub-applications, etc etc. What a wonderful time to be alive.
-
----
-
-`bootstrap.sh` automates the above: it creates the `argo-cd` namespace, applies
-`applications/argo-cd` + `applications/sealed-secrets` (with `helm dependency
-build` first), waits for the ArgoCD rollout, then applies the os2ai
-Application.
+`example/install.sh` installs os2ai onto a cluster that already runs
+ArgoCD. It checks the `argo-cd` namespace exists, generates the secrets
+the app charts consume but nothing else creates (see below), then
+applies the example chart (the os2ai AppProject + root Application).
+ArgoCD picks up the root Application and syncs the platform and core
+child Applications from git; everything chart-shaped - argo-cd,
+traefik, cert-manager, sealed-secrets, observability, apps - is owned
+by those child Applications, not by the script.
 
 ```sh
-./bootstrap.sh
+./install.sh [--kubeconfig PATH] [--branch REF]
 ```
 
 Or in a single line, straight from GitHub (clones the repo to a temp
-dir; needs git, helm, kubectl on PATH):
+dir; needs git, helm, kubectl, openssl on PATH):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/os2ai/helm-deployments/<branch>/example/bootstrap.sh | sh -s -- [--dry-run] [--context NAME] [--kubeconfig PATH] [--branch REF]
+curl -fsSL https://raw.githubusercontent.com/os2ai/helm-deployments/<branch>/example/install.sh | sh -s -- [--dry-run] [--context NAME] [--kubeconfig PATH] [--branch REF]
 ```
+
+For a from-scratch cluster (no ArgoCD yet), bootstrap ArgoCD first, the
+manual way:
+
+```sh
+cd applications && helm dependency build argo-cd
+helm template argo-cd argo-cd --namespace argo-cd \
+  --set argo-cd.server.ingress.enabled=false | kubectl apply --validate=false -f -
+kubectl rollout status deploy/argo-cd-argocd-server -n argo-cd
+cd ../example && helm template os2ai . | kubectl apply -f -
+```
+
+(the `--set` keeps the bootstrap domain-free; the platform chart injects
+`global.domain` once it syncs)
 
 ## Problems seen bootstrapping on kind
 
@@ -54,19 +62,27 @@ clean; the app layer needs the fixes below, in order.
      -p '{"operation":{"sync":{"revision":"<branch>"}}}'
    ```
 
-3. **Secrets expected but never generated.** openwebui pods
-   crashloop until these exist (CNPG does not mint role passwords,
-   cloudnative-pg#3788):
+3. **Secrets.** install.sh generates these before first sync (values
+   random, create-if-absent — re-running never rotates them):
+
+   - `openwebui/cloudnative-pg-cluster-openwebui`: username, password
+   - `openwebui/openwebui-secrets`: WEBUI_ADMIN_PASSWORD,
+     WEBUI_SECRET_KEY, plus stub external credentials
+   - `litellm/cloudnative-pg-cluster-litellm`: username, password
+   - `litellm/litellm-secrets`: PROXY_MASTER_KEY
+   - `searxng/searxng-secrets`: SEARXNG_SECRET
+
+   External credentials are never generated and remain a manual step
+   (stub values suffice for kind):
 
    - `openwebui/openwebui-secrets`: OPENAI_API_KEY,
-     RAG_OPENAI_API_KEY, EXTERNAL_DOCUMENT_LOADER_API_KEY,
-     WEBUI_ADMIN_PASSWORD, WEBUI_SECRET_KEY
+     RAG_OPENAI_API_KEY, EXTERNAL_DOCUMENT_LOADER_API_KEY
    - `openwebui/s3-openwebui`: AWS_ACCESS_KEY_ID,
      AWS_SECRET_ACCESS_KEY
-   - `openwebui/cloudnative-pg-cluster-openwebui`: username, password
+   - `search-agent/search-agent-secret`: SEARCH_AGENT_STAAN_API_KEY,
+     SEARCH_AGENT_LLM_API_KEY
 
-   Stub values suffice for kind. Chart gap - fix properly (generated
-   secret or documented inputs).
+   Chart gap - fix properly (generated secret or documented inputs).
 
 4. **Environment noise**: keycloak-operator crashloops on 1-node kind
    (memory), searxng `CreateContainerConfigError` (missing secret),
