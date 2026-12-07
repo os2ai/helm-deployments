@@ -1,7 +1,6 @@
 repoURL: https://github.com/os2ai/helm-deployments.git
-targetRevision: HEAD
-# TODO: do a schema require of .domain https://helm.sh/docs/topics/charts/#schema-files
-domain:
+targetRevision: feat/core-platform-separation-issue-66
+domain: <FQDN>
 platform:
   enabled: true
   path: applications/platform
