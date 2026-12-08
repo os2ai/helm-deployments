@@ -23,6 +23,16 @@ SELF_HOSTED=0
 KUBECTL="kubectl"
 REPO_URL="${OS2AI_REPO_URL:-https://github.com/os2ai/helm-deployments.git}"
 REPO_REF="${OS2AI_REPO_REF:-}"
+# per-cluster identity; written into the scaffolded os2ai-gitops chart
+DOMAIN="${OS2AI_DOMAIN:-}"
+TARGET_REVISION="${OS2AI_TARGET_REVISION:-}"
+# Johnny's gitops repo: where the os2ai-gitops chart is scaffolded and
+# what the root Application tracks once he commits and pushes it
+GITOPS_REPO="${OS2AI_GITOPS_REPO:-}"
+GITOPS_PATH="${OS2AI_GITOPS_PATH:-os2ai-gitops}"
+# where the app charts (applications/os2ai, platform, core) live
+APP_REPO="${OS2AI_APP_REPO:-https://github.com/os2ai/helm-deployments.git}"
+APP_REVISION="${OS2AI_APP_REVISION:-HEAD}"
 PLAN_NS=""
 PLAN_SECRETS=""
 SECRETS_APPLIED=0
@@ -112,16 +122,26 @@ parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --help|-h)
-        printf '%s\n' "usage: sh install.sh ${C_BOLD}[--help]${C_RESET} [--dry-run] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]"
+        printf '%s\n' "usage: sh install.sh ${C_BOLD}[--help]${C_RESET} [--dry-run] --domain FQDN --gitops-repo URL [--gitops-path PATH] [--app-repo URL] [--app-revision REF] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]"
         printf '\n'
         printf '%s\n' "Install os2ai onto the cluster of the current kubectl context."
-        printf '%s\n' "Environment: ${C_DIM}OS2AI_REPO_URL${C_RESET}, ${C_DIM}OS2AI_REPO_REF${C_RESET} (defaults for --repo/--branch)."
+        printf '%s\n' "Scaffolds the per-cluster os2ai-gitops chart into ./${C_DIM}os2ai-gitops${C_RESET}/, applies it,"
+        printf '%s\n' "and hands over to ArgoCD. Commit+push the scaffold to YOUR repo and it"
+        printf '%s\n' "becomes the source of truth."
         printf '\n'
+        printf '%s\n' "  ${C_OK}--domain FQDN${C_RESET}        cluster domain, e.g. ai.example.com (required)"
+        printf '%s\n' "  ${C_OK}--gitops-repo URL${C_RESET}    repo the root Application should track (required)"
+        printf '%s\n' "  ${C_OK}--gitops-path PATH${C_RESET}   subdir in cwd to scaffold into (default os2ai-gitops)"
+        printf '%s\n' "  ${C_OK}--app-repo URL${C_RESET}       repo holding the app charts (default os2ai/helm-deployments)"
+        printf '%s\n' "  ${C_OK}--app-revision REF${C_RESET}   app charts ref to track (default HEAD)"
+        printf '%s\n' "  ${C_OK}--revision REF${C_RESET}       alias: sets both targetRevision and app-revision"
         printf '%s\n' "  ${C_OK}--dry-run${C_RESET}           print the plan; touch nothing"
         printf '%s\n' "  ${C_OK}--kubeconfig PATH${C_RESET}   use PATH instead of KUBECONFIG/current context"
         printf '%s\n' "  ${C_OK}--context NAME${C_RESET}      use a specific context from the kubeconfig"
-        printf '%s\n' "  ${C_OK}--repo URL${C_RESET}          clone from URL instead of this repo"
+        printf '%s\n' "  ${C_OK}--repo URL${C_RESET}          clone the installer's repo from URL"
         printf '%s\n' "  ${C_OK}--branch REF${C_RESET}        install from REF (default HEAD)"
+        printf '%s\n' "                               (env: OS2AI_DOMAIN, OS2AI_GITOPS_REPO, OS2AI_GITOPS_PATH,"
+        printf '%s\n' "                                OS2AI_APP_REPO, OS2AI_APP_REVISION, OS2AI_REPO_URL, OS2AI_REPO_REF)"
         exit 0
         ;;
       --dry-run)
@@ -151,6 +171,37 @@ parse_args() {
         shift
         REPO_REF="$1"
         ;;
+      --domain)
+        [ $# -ge 2 ] || usage
+        shift
+        DOMAIN="$1"
+        ;;
+      --revision)
+        [ $# -ge 2 ] || usage
+        shift
+        TARGET_REVISION="$1"
+        APP_REVISION="$1"
+        ;;
+      --gitops-repo)
+        [ $# -ge 2 ] || usage
+        shift
+        GITOPS_REPO="$1"
+        ;;
+      --gitops-path)
+        [ $# -ge 2 ] || usage
+        shift
+        GITOPS_PATH="$1"
+        ;;
+      --app-repo)
+        [ $# -ge 2 ] || usage
+        shift
+        APP_REPO="$1"
+        ;;
+      --app-revision)
+        [ $# -ge 2 ] || usage
+        shift
+        APP_REVISION="$1"
+        ;;
       *)
         echo "unknown argument: $1" >&2
         usage
@@ -176,7 +227,16 @@ check_cluster() {
     log_err "#   check: kubeconfig exists, cluster API reachable (vpn/proxy?), context valid"
     exit 1
   fi
-  log_ok "# cluster reachable"
+  # name the cluster: context name, falling back to the API server URL
+  CLUSTER_NAME="$($KUBECTL config current-context 2>/dev/null || true)"
+  if [ -z "$CLUSTER_NAME" ]; then
+    CLUSTER_NAME="$($KUBECTL config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)"
+  fi
+  if [ -n "$CLUSTER_NAME" ]; then
+    log_ok "# cluster reachable: $CLUSTER_NAME"
+  else
+    log_ok "# cluster reachable (context and server unknown)"
+  fi
 }
 
 ensure_argocd_ns() {
@@ -185,6 +245,9 @@ ensure_argocd_ns() {
 }
 
 resolve_repo() {
+  # remember where the user invoked us: the scaffold must land in THEIR
+  # cwd, not wherever the script cd's to find the charts
+  INVOCATION_DIR="$(pwd)"
   if [ "$SELF_HOSTED" = 1 ]; then
     need_cmd git
     need_cmd mktemp
@@ -209,8 +272,10 @@ resolve_repo() {
         *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$LINK" ;;
       esac
     done
-    cd "$(dirname "$SCRIPT_PATH")/.."
+    # repo root is the script's directory (install.sh sits at repo root)
+    cd "$(dirname "$SCRIPT_PATH")"
   fi
+  REPO_DIR="$(pwd)"
 }
 
 apply() {
@@ -400,6 +465,142 @@ generate_secrets() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Scaffold Johnny's os2ai-gitops chart.
+#
+# The per-cluster definition should be owned by the cluster's operator,
+# not buried in the installer's monorepo. install.sh writes a complete
+# os2ai-gitops chart (Chart.yaml, AppProject + root Application, values
+# with domain/revision baked in) into ./os2ai-gitops/ (or GITOPS_PATH).
+# The root Application has a SINGLE source: that repo+path — no more
+# two-source $gitops indirection, no install-time template overrides.
+# When he commits and pushes the scaffold, ArgoCD tracks his repo.
+#
+# Never runs git; next steps are printed instead. Refuses to overwrite.
+# ---------------------------------------------------------------------------
+scaffold_gitops() {
+  # scaffold in the user's invocation directory, regardless of where the
+  # script cd'd to reach the charts
+  cd "$INVOCATION_DIR"
+  if [ -z "$DOMAIN" ]; then
+    fail "--domain is required (or OS2AI_DOMAIN): the cluster FQDN, e.g. ai.example.com"
+  fi
+  if [ -z "$GITOPS_REPO" ]; then
+    fail "--gitops-repo is required (or OS2AI_GITOPS_REPO): the repo URL the root Application should track"
+  fi
+  if [ -e "$GITOPS_PATH" ]; then
+    fail "refusing to overwrite existing $GITOPS_PATH (move it away or choose another --gitops-path)"
+  fi
+  if [ "$DRY_RUN" = 1 ]; then
+    # plan-only: report what would be scaffolded, write nothing
+    log "# would scaffold os2ai-gitops chart into $PWD/$GITOPS_PATH/"
+    return 0
+  fi
+  log "# scaffolding os2ai-gitops chart into $PWD/$GITOPS_PATH/"
+  mkdir -p "$GITOPS_PATH/templates"
+  cat > "$GITOPS_PATH/Chart.yaml" <<EOF
+apiVersion: v2
+name: os2ai-gitops
+version: 0.1.0
+EOF
+  cat > "$GITOPS_PATH/values.yaml" <<EOF
+# Cluster identity for this os2ai install.
+domain: $DOMAIN
+targetRevision: $TARGET_REVISION
+appRepo: $APP_REPO
+appRevision: $APP_REVISION
+# this chart's own home: the seed Application below tracks this repo+path
+gitopsRepo: $GITOPS_REPO
+gitopsPath: $GITOPS_PATH
+
+platform:
+  enabled: true
+
+core:
+  enabled: true
+EOF
+  cat > "$GITOPS_PATH/templates/project.yaml" <<'EOF'
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: os2ai
+  namespace: argo-cd
+spec:
+  destinations:
+  - name: in-cluster
+    namespace: '*'
+    server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+  - group: apiextensions.k8s.io
+    kind: CustomResourceDefinition
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRole
+  - group: rbac.authorization.k8s.io
+    kind: ClusterRoleBinding
+  namespaceResourceWhitelist:
+  - group: '*'
+    kind: '*'
+  orphanedResources:
+    warn: false
+  sourceRepos:
+  - '*'
+EOF
+  cat > "$GITOPS_PATH/templates/app.yaml" <<EOF
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: os2ai
+  namespace: argo-cd
+spec:
+  project: os2ai
+  source:
+    repoURL: $APP_REPO
+    path: applications/os2ai
+    targetRevision: $APP_REVISION
+    helm:
+      valuesObject:
+        domain: $DOMAIN
+        targetRevision: $TARGET_REVISION
+        repoURL: $APP_REPO
+        platform:
+          enabled: true
+        core:
+          enabled: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-cd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+EOF
+  cat > "$GITOPS_PATH/templates/seed.yaml" <<EOF
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: os2ai-root
+  namespace: argo-cd
+spec:
+  project: os2ai
+  source:
+    repoURL: $GITOPS_REPO
+    path: $GITOPS_PATH
+    targetRevision: HEAD
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-cd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+EOF
+  log_ok "# scaffolded: $GITOPS_PATH/ (commit + push it to $GITOPS_REPO, then ArgoCD tracks your repo)"
+}
+
 # --- ArgoCD itself ----------------------------------------------------------
 # Bootstrap a minimal, domain-free install. The chart-shaped everything is
 # owned by the platform child Application once ArgoCD syncs (its app def
@@ -409,10 +610,41 @@ generate_secrets() {
 bootstrap_argocd() {
   [ "$DRY_RUN" = 0 ] || return 0
   need_cmd helm
+  # repo root (charts live here); scaffold_gitops already cd'd back to
+  # the user's invocation dir, so return explicitly
+  cd "$REPO_DIR"
   log "# helm template applications/argo-cd"
   ( cd applications && helm dependency build argo-cd >/dev/null 2>&1 && helm template argo-cd argo-cd --namespace argo-cd --set argo-cd.server.ingress.enabled=false --set argo-cd.configs.cm.url= ) | apply "applications/argo-cd"
   log_ok "# waiting for argocd deployments..."
   $KUBECTL rollout status deploy/argo-cd-argocd-server -n argo-cd --timeout=300s
+  # apply-now: render the scaffolded chart and apply it immediately, so
+  # the cluster is live now. When Johnny pushes the identical scaffold
+  # to GITOPS_REPO, ArgoCD adopts it with zero drift.
+  log "# helm template os2ai $GITOPS_PATH (os2ai AppProject + root Application)"
+  helm template os2ai "$INVOCATION_DIR/$GITOPS_PATH" | apply "$GITOPS_PATH"
+  # seed: an Application tracking HIS repo. Stays Missing until he pushes
+  # the scaffold; then it takes ownership and ArgoCD watches his repo.
+  log "# seeding os2ai-root Application (tracks $GITOPS_REPO @ $GITOPS_PATH)"
+  cat <<EOF | $KUBECTL apply -n argo-cd -f -
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: os2ai-root
+  namespace: argo-cd
+spec:
+  project: os2ai
+  source:
+    repoURL: $GITOPS_REPO
+    path: $GITOPS_PATH
+    targetRevision: HEAD
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-cd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+EOF
 }
 
 print_plan() {
@@ -431,6 +663,10 @@ print_plan() {
   fi
   log "#   apply: applications/argo-cd (minimal bootstrap, ns argo-cd)"
   log "#   wait: argocd-server rollout (up to 300s)"
+  log "#   scaffold: $GITOPS_PATH/ (os2ai-gitops chart, domain=$DOMAIN)"
+  log "#   apply: $GITOPS_PATH (os2ai AppProject + root Application)"
+  log "#   seed: os2ai-root Application tracking $GITOPS_REPO @ $GITOPS_PATH"
+  log "#   then: commit + push $GITOPS_PATH to $GITOPS_REPO - os2ai-root adopts it with zero drift"
   log "#   after that ArgoCD syncs the child Applications"
 }
 
@@ -456,12 +692,15 @@ main() {
   ensure_argocd_ns
   resolve_repo
   generate_secrets
+  scaffold_gitops
   bootstrap_argocd
 
   if [ "$DRY_RUN" = 1 ]; then
     print_plan
   else
     log_ok "# done. ArgoCD takes over from here"
+    log "#   git add $GITOPS_PATH && git commit && git push to $GITOPS_REPO"
+    log "#   ArgoCD then tracks YOUR repo as the source of truth"
   fi
 }
 

@@ -1,4 +1,4 @@
-# Proctect locally un-sealed secrets
+# Protect locally un-sealed secrets
 **/secret.yaml
 **/*secret*.yaml
 **/local-secrets
@@ -14,3 +14,6 @@
 
 # Ignore helm-unittest related files.
 **/__snapshots__
+
+# Ignore other temporary or local files
+os2ai-gitops

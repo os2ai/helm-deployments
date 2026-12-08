@@ -1,8 +1,0 @@
-domain: komm19.computerome-k8s.dk
-targetRevision: feat/core-platform-separation-issue-66
-
-platform:
-  enabled: true
-
-core:
-  enabled: true
