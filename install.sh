@@ -377,6 +377,24 @@ gen_secret() {
   SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
 }
 
+# ---------------------------------------------------------------------------
+# Pre-provision namespaces that charts WATCH but nothing creates.
+#
+# keycloak-operator hard-watches adgangskomponent (watchNamespaces in
+# applications/keycloak-operator/values.yaml) and renders its RBAC there;
+# no chart ever creates that namespace (the adgangskomponent app is
+# wave 2, automated:false - too late for the wave-0 operator). Extract
+# watchNamespaces from the chart's values so script and chart can't drift.
+# ---------------------------------------------------------------------------
+provision_watch_namespaces() {
+  cd "$REPO_DIR"
+  WATCHED_NS="$(awk '/watchNamespaces:/{f=1;next} f&&/^[[:space:]]*-/ {gsub(/[[:space:]-]/,"",$0); print; next} f&&/^[^[:space:]]/ {exit}' applications/keycloak-operator/values.yaml)"
+  for ns in $WATCHED_NS; do
+    ensure_ns "$ns"
+  done
+  cd "$INVOCATION_DIR"
+}
+
 generate_secrets() {
   # --- standalone random secrets -------------------------------------------
   ensure_ns openwebui
@@ -691,6 +709,7 @@ main() {
   check_cluster
   ensure_argocd_ns
   resolve_repo
+  provision_watch_namespaces
   generate_secrets
   scaffold_gitops
   bootstrap_argocd
