@@ -100,67 +100,147 @@ apply() {
   awk 'BEGIN{RS="---\n"} NF>0 {printf "%s---\n", $0}' | $KUBECTL apply --validate=false -f -
 }
 
-# Secrets the child charts consume but nothing generates:
-#   CNPG does not mint role passwords (cloudnative-pg#3788) and openwebui,
-#   litellm, searxng pods crashloop until their secrets exist. Values are
-#   random where that is acceptable; external credentials (API keys, S3,
-#   search-agent) stay a documented manual step (see BOOTSTRAP.md).
-# Create-if-absent: re-running install.sh never rotates an existing secret.
-gen_secret() {
-  ns=$1
-  name=$2
-  if [ "$DRY_RUN" = 1 ]; then
-    return 0
-  fi
-  $KUBECTL create namespace "$ns" --dry-run=client -o yaml | $KUBECTL apply -f -
-  if ! $KUBECTL -n "$ns" get secret "$name" >/dev/null 2>&1; then
-    echo "# generating secret $ns/$name"
-    gen_secret_data "$name" "$ns" | awk 'BEGIN{RS="---\n"} NF>0 {printf "%s---\n", $0}' | $KUBECTL apply -n "$ns" -f -
-  fi
+# ---------------------------------------------------------------------------
+# Secrets the child charts consume but nothing generates.
+#
+# CNPG does not mint role passwords (cloudnative-pg#3788), so the CNPG role
+# secrets are generated here. Three keys are SHARED between charts and are
+# generated once, then mirrored (doc-ingestion->openwebui, vllm->openwebui,
+# litellm->search-agent). External credentials (OPENAI keys, S3, Staan) stay
+# stubbed/manual - see example/README.md.
+#
+# Create-if-absent everywhere: re-running install.sh never rotates an
+# existing secret, and mirrors only fill keys that are absent in
+# openwebui-secrets (a manually-set value is never clobbered).
+# ---------------------------------------------------------------------------
+
+ensure_ns() {
+  $KUBECTL create namespace "$1" --dry-run=client -o yaml | $KUBECTL apply -f -
 }
 
-gen_secret_data() {
-  name=$1
-  ns=$2
-  case "$name" in
-    cloudnative-pg-cluster-openwebui)
-      # username/password consumed by CNPG role management and openwebui's
-      # DATABASE_URL (postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@...)
-      printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  username: openwebui\n  password: %s\n' "$name" "$ns" "$(rand)"
-      ;;
-    cloudnative-pg-cluster-litellm)
-      printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  username: litellm\n  password: %s\n' "$name" "$ns" "$(rand)"
-      ;;
-    searxng-secrets)
-      printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  SEARXNG_SECRET: %s\n' "$name" "$ns" "$(rand)"
-      ;;
-    litellm-secrets)
-      printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  PROXY_MASTER_KEY: sk-%s\n' "$name" "$ns" "$(rand)"
-      ;;
-    openwebui-secrets)
-      # OPENAI_API_KEY etc. are external credentials - stubbed here so the
-      # pods boot; set real values manually when needed.
-      printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  WEBUI_SECRET_KEY: %s\n  WEBUI_ADMIN_PASSWORD: %s\n  OPENAI_API_KEY: sk-dummy\n  RAG_OPENAI_API_KEY: sk-dummy\n  EXTERNAL_DOCUMENT_LOADER_API_KEY: dummy\n' "$name" "$ns" "$(rand)" "$(rand)"
-      ;;
-    *) echo "# error: no generator for secret $1" >&2; exit 1 ;;
-  esac
+secret_exists() {
+  $KUBECTL -n "$1" get secret "$2" >/dev/null 2>&1
+}
+
+key_absent() {
+  # empty jsonpath output = key missing on the secret
+  [ -z "$($KUBECTL -n "$1" get secret "$2" -o jsonpath="{.data.$3}")" ]
 }
 
 rand() {
   openssl rand -hex 24
 }
 
-gen_secret openwebui cloudnative-pg-cluster-openwebui
-gen_secret openwebui openwebui-secrets
-gen_secret litellm cloudnative-pg-cluster-litellm
-gen_secret litellm litellm-secrets
-gen_secret searxng searxng-secrets
+emit_secret() {
+  # emit_secret ns name key=value [key=value ...]
+  ns=$1
+  name=$2
+  shift 2
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n' "$name" "$ns"
+  for kv in "$@"; do
+    k=${kv%%=*}
+    v=${kv#*=}
+    printf '  %s: %s\n' "$k" "$v"
+  done
+}
 
-# ArgoCD itself: bootstrap a minimal, domain-free install. The chart-shaped
-# everything is owned by the platform child Application once ArgoCD syncs
-# (its app def injects global.domain=argocd.<domain>); this bootstrap only
-# needs argocd-server up to accept the root Application. Idempotent:
-# an already-installed ArgoCD is left alone by the apply.
+apply_secret() {
+  # apply_secret ns name key=value ...   (create-if-absent caller's job)
+  emit_secret "$@" | awk 'BEGIN{RS="---\n"} NF>0 {printf "%s---\n", $0}' | $KUBECTL apply -n "$1" -f -
+}
+
+SECRETS_APPLIED=0
+gen_secret() {
+  # gen_secret ns name key=value ...  - skip silently if secret exists
+  ns=$1
+  name=$2
+  if [ "$DRY_RUN" = 1 ]; then
+    return 0
+  fi
+  if secret_exists "$ns" "$name"; then
+    return 0
+  fi
+  echo "# generating secret $ns/$name"
+  apply_secret "$@"
+  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+}
+
+# --- standalone random secrets -------------------------------------------
+ensure_ns openwebui
+gen_secret openwebui cloudnative-pg-cluster-openwebui \
+  username=openwebui "password=$(rand)"
+ensure_ns litellm
+gen_secret litellm cloudnative-pg-cluster-litellm \
+  username=litellm "password=$(rand)"
+gen_secret litellm litellm-secrets \
+  "PROXY_MASTER_KEY=sk-$(rand)"
+ensure_ns searxng
+gen_secret searxng searxng-secrets \
+  "SEARXNG_SECRET=$(rand)"
+
+# --- openwebui-secrets: generated once, then shared keys mirrored in ------
+ensure_ns openwebui
+if [ "$DRY_RUN" = 0 ] && ! secret_exists openwebui openwebui-secrets; then
+  echo "# generating secret openwebui/openwebui-secrets"
+  apply_secret openwebui openwebui-secrets \
+    "WEBUI_SECRET_KEY=$(rand)" \
+    "WEBUI_ADMIN_PASSWORD=$(rand)" \
+    OPENAI_API_KEY=sk-dummy
+  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+fi
+
+# --- shared key: doc-ingestion API key -> openwebui EXTERNAL_DOCUMENT_LOADER
+ensure_ns doc-ingestion
+if [ "$DRY_RUN" = 0 ] && ! secret_exists doc-ingestion secrets; then
+  echo "# generating secret doc-ingestion/secrets (API key shared with openwebui)"
+  LOADER_KEY="$(rand)"
+  apply_secret doc-ingestion secrets "API_KEY=$LOADER_KEY"
+  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+  if secret_exists openwebui openwebui-secrets \
+     && key_absent openwebui openwebui-secrets EXTERNAL_DOCUMENT_LOADER_API_KEY; then
+    $KUBECTL -n openwebui patch secret openwebui-secrets \
+      -p "{\"stringData\":{\"EXTERNAL_DOCUMENT_LOADER_API_KEY\":\"$LOADER_KEY\"}}"
+  fi
+fi
+
+# --- shared key: vllm API key -> openwebui RAG_OPENAI_API_KEY --------------
+ensure_ns vllm
+if [ "$DRY_RUN" = 0 ] && ! secret_exists vllm vllm-secret; then
+  echo "# generating secret vllm/vllm-secret (API key shared with openwebui RAG)"
+  VLLM_KEY="$(rand)"
+  apply_secret vllm vllm-secret "KEY=$VLLM_KEY"
+  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+  if secret_exists openwebui openwebui-secrets \
+     && key_absent openwebui openwebui-secrets RAG_OPENAI_API_KEY; then
+    $KUBECTL -n openwebui patch secret openwebui-secrets \
+      -p "{\"stringData\":{\"RAG_OPENAI_API_KEY\":\"$VLLM_KEY\"}}"
+  fi
+fi
+
+# --- shared key: litellm master key -> search-agent LLM key ----------------
+ensure_ns search-agent
+if [ "$DRY_RUN" = 0 ] && ! secret_exists search-agent search-agent-secret; then
+  if secret_exists litellm litellm-secrets; then
+    echo "# generating secret search-agent/search-agent-secret (LLM key from litellm-secrets)"
+    LLM_KEY="$($KUBECTL -n litellm get secret litellm-secrets -o jsonpath='{.data.PROXY_MASTER_KEY}' | base64 -d)"
+    apply_secret search-agent search-agent-secret \
+      SEARCH_AGENT_STAAN_API_KEY=dummy \
+      "SEARCH_AGENT_LLM_API_KEY=$LLM_KEY"
+  else
+    echo "# generating secret search-agent/search-agent-secret (stub; litellm-secrets not found yet - re-run install.sh after litellm syncs)"
+    apply_secret search-agent search-agent-secret \
+      SEARCH_AGENT_STAAN_API_KEY=dummy \
+      SEARCH_AGENT_LLM_API_KEY=sk-dummy
+  fi
+  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+fi
+
+# --- ArgoCD itself ----------------------------------------------------------
+# Bootstrap a minimal, domain-free install. The chart-shaped everything is
+# owned by the platform child Application once ArgoCD syncs (its app def
+# injects global.domain=argocd.<domain>); this bootstrap only needs
+# argocd-server up to accept the root Application. Idempotent: an
+# already-installed ArgoCD is left alone by the apply.
 if [ "$DRY_RUN" = 0 ]; then
   echo "# helm template applications/argo-cd"
   ( cd applications && helm dependency build argo-cd >/dev/null 2>&1 && helm template argo-cd argo-cd --namespace argo-cd --set argo-cd.server.ingress.enabled=false --set argo-cd.configs.cm.url= ) | apply "applications/argo-cd"
@@ -170,13 +250,16 @@ fi
 
 if [ "$DRY_RUN" = 1 ]; then
   echo "# dry-run summary: nothing applied"
-  echo "#   would apply: applications/argo-cd (minimal bootstrap, ns argo-cd), then wait for argocd-server rollout (up to 300s)"
   echo "#   would generate secrets (only if absent):"
   echo "#     openwebui/cloudnative-pg-cluster-openwebui"
-  echo "#     openwebui/openwebui-secrets"
+  echo "#     openwebui/openwebui-secrets (+ mirrored shared keys)"
   echo "#     litellm/cloudnative-pg-cluster-litellm"
   echo "#     litellm/litellm-secrets"
   echo "#     searxng/searxng-secrets"
+  echo "#     doc-ingestion/secrets (API key shared with openwebui)"
+  echo "#     vllm/vllm-secret (API key shared with openwebui RAG)"
+  echo "#     search-agent/search-agent-secret (LLM key copied from litellm-secrets)"
+  echo "#   would apply: applications/argo-cd (minimal bootstrap, ns argo-cd), then wait for argocd-server rollout (up to 300s)"
 else
-  echo "# done."
+  echo "# done. ArgoCD takes over from here"
 fi
