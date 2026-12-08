@@ -5,98 +5,192 @@
 #   curl -fsSL https://raw.githubusercontent.com/os2ai/helm-deployments/<branch>/example/install.sh | sh
 #   ./install.sh                     # use the current kubectl context
 #   ./install.sh --dry-run           # print what would be applied
+#   ./install.sh --help              # this help
 #   ./install.sh --kubeconfig PATH   # use PATH instead of KUBECONFIG/current context
 #   ./install.sh --context NAME      # use a specific context from the kubeconfig
-#   ./install.sh --repo URL --branch REF   # clone from elsewhere (default: this repo, HEAD)
+#   ./install.sh --repo URL --branch REF   # clone from elsewhere
+#                                          # (default: OS2AI_REPO_URL / OS2AI_REPO_REF or this repo, HEAD)
 #
+# Strict POSIX sh (runs under dash/ash too). All execution lives in main(),
+# invoked at the bottom: a script streamed through `curl ... | sh` can be
+# truncated mid-transfer, and top-level statements would then execute
+# partially - inside a function they only run once the whole body arrived.
+
 set -eu
 
 DRY_RUN=0
+SELF_HOSTED=0
 KUBECTL="kubectl"
 REPO_URL="${OS2AI_REPO_URL:-https://github.com/os2ai/helm-deployments.git}"
 REPO_REF="${OS2AI_REPO_REF:-}"
-case "$0" in
-  */install.sh|*install.sh) SELF_HOSTED=0 ;;
-  *) SELF_HOSTED=1 ;;
-esac
+PLAN_NS=""
+PLAN_SECRETS=""
+SECRETS_APPLIED=0
+TMPDIR_RUN=""
+
+# TTY-gated colors (webi-style): only colorize when stdout AND stderr are
+# terminals; captured or piped output stays plain and grep-able.
+if [ -t 1 ] && [ -t 2 ]; then
+  C_RESET="$(printf '\033[0m')"
+  C_ERR="$(printf '\033[31m')"
+  C_OK="$(printf '\033[32m')"
+  C_DIM="$(printf '\033[2m')"
+else
+  C_RESET=""
+  C_ERR=""
+  C_OK=""
+  C_DIM=""
+fi
+
+log() {
+  printf '%s\n' "$*"
+}
+
+log_err() {
+  printf '%s\n' "${C_ERR}$*${C_RESET}" >&2
+}
+
+log_ok() {
+  printf '%s\n' "${C_OK}$*${C_RESET}"
+}
+
+log_dim() {
+  printf '%s\n' "${C_DIM}$*${C_RESET}"
+}
+
+fail() {
+  log_err "# error: $*"
+  exit 1
+}
 
 usage() {
-  echo "usage: sh install.sh [--dry-run] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]" >&2
+  echo "usage: sh install.sh [--help] [--dry-run] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]" >&2
   exit 2
 }
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --dry-run)
-      DRY_RUN=1
-      echo "# dry-run: nothing will be applied"
-      ;;
-    --kubeconfig)
-      [ $# -ge 2 ] || usage
-      shift
-      # resolve before any cd: kubectl would resolve a relative path
-      # against the script's cwd after we cd to the repo root
-      KUBECTL="kubectl --kubeconfig $(realpath "$1")"
-      ;;
-    --context)
-      [ $# -ge 2 ] || usage
-      shift
-      KUBECTL="$KUBECTL --context $1"
-      ;;
-    --repo)
-      [ $# -ge 2 ] || usage
-      shift
-      REPO_URL="$1"
-      ;;
-    --branch)
-      [ $# -ge 2 ] || usage
-      shift
-      REPO_REF="$1"
-      ;;
-    *)
-      echo "unknown argument: $1" >&2
-      usage
-      ;;
-  esac
-  shift
-done
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || fail "missing required command: $1"
+}
 
-echo "# kubectl: $KUBECTL"
-$KUBECTL cluster-info >/dev/null 2>&1 || { echo "# error: cluster unreachable with: $KUBECTL" >&2; exit 1; }
-echo "# cluster reachable"
+cleanup() {
+  # only remove what we actually created; must be non-empty
+  if [ -n "$TMPDIR_RUN" ]; then
+    rm -rf "$TMPDIR_RUN"
+  fi
+}
 
-if [ "$DRY_RUN" = 0 ]; then
-  $KUBECTL create namespace argo-cd --dry-run=client -o yaml | $KUBECTL apply -f -
-fi
+parse_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --help|-h)
+        cat <<'EOF'
+usage: sh install.sh [--help] [--dry-run] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]
 
-TMPDIR_RUN="$(mktemp -d)"
-trap 'rm -rf "$TMPDIR_RUN"' EXIT
+Install os2ai onto the cluster of the current kubectl context.
+Environment: OS2AI_REPO_URL, OS2AI_REPO_REF (defaults for --repo/--branch).
 
-if [ "$SELF_HOSTED" = 1 ]; then
-  cd "$TMPDIR_RUN"
-  echo "# cloning ${REPO_URL} (${REPO_REF:-HEAD})..."
-
-  git clone --depth 1 ${REPO_REF:+"--branch" "$REPO_REF"} "$REPO_URL" helm-deployments >/dev/null 2>&1 \
-    || { echo "# error: git clone failed. Is git installed and the repo reachable?" >&2; exit 1; }
-  cd helm-deployments
-else
-  SCRIPT_PATH="$0"
-  while [ -L "$SCRIPT_PATH" ]; do
-    LINK="$(readlink "$SCRIPT_PATH")"
-    case "$LINK" in
-      /*) SCRIPT_PATH="$LINK" ;;
-      *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$LINK" ;;
+  --dry-run           print the plan; touch nothing
+  --kubeconfig PATH   use PATH instead of KUBECONFIG/current context
+  --context NAME      use a specific context from the kubeconfig
+  --repo URL          clone from URL instead of this repo
+  --branch REF        install from REF (default HEAD)
+EOF
+        exit 0
+        ;;
+      --dry-run)
+        DRY_RUN=1
+        log "# dry-run: nothing will be applied"
+        ;;
+      --kubeconfig)
+        [ $# -ge 2 ] || usage
+        shift
+        # resolve before any cd: kubectl would resolve a relative path
+        # against the script's cwd after we cd to the repo root.
+        # POSIX (no realpath): join the physical dir with the base name.
+        KUBECTL="kubectl --kubeconfig $(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+        ;;
+      --context)
+        [ $# -ge 2 ] || usage
+        shift
+        KUBECTL="$KUBECTL --context $1"
+        ;;
+      --repo)
+        [ $# -ge 2 ] || usage
+        shift
+        REPO_URL="$1"
+        ;;
+      --branch)
+        [ $# -ge 2 ] || usage
+        shift
+        REPO_REF="$1"
+        ;;
+      *)
+        echo "unknown argument: $1" >&2
+        usage
+        ;;
     esac
+    shift
   done
-  cd "$(dirname "$SCRIPT_PATH")/.."
-fi
+}
+
+check_cluster() {
+  log "# kubectl: $KUBECTL"
+  if ! $KUBECTL cluster-info >/dev/null 2>&1; then
+    log_err "# error: cluster unreachable with: $KUBECTL"
+    # context to help diagnose: client version, current context, env hints
+    $KUBECTL version --client 2>/dev/null | head -2 | sed 's/^/#   kubectl: /' || true
+    $KUBECTL config current-context 2>/dev/null | sed 's/^/#   context: /' || true
+    if [ -n "${KUBECONFIG:-}" ]; then
+      log_err "#   KUBECONFIG is set to: $KUBECONFIG"
+    fi
+    if [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then
+      log_err "#   running inside a pod (KUBERNETES_SERVICE_HOST is set)"
+    fi
+    log_err "#   check: kubeconfig exists, cluster API reachable (vpn/proxy?), context valid"
+    exit 1
+  fi
+  log_ok "# cluster reachable"
+}
+
+ensure_argocd_ns() {
+  [ "$DRY_RUN" = 0 ] || return 0
+  $KUBECTL create namespace argo-cd --dry-run=client -o yaml | $KUBECTL apply -f -
+}
+
+resolve_repo() {
+  if [ "$SELF_HOSTED" = 1 ]; then
+    need_cmd git
+    need_cmd mktemp
+    TMPDIR_RUN="$(mktemp -d)"
+    cd "$TMPDIR_RUN"
+    log "# cloning ${REPO_URL} (${REPO_REF:-HEAD})..."
+    # clone to a .part dir and rename atomically on success, so an
+    # interrupted clone never leaves a partial tree behind (webi pattern)
+    rm -rf helm-deployments helm-deployments.part
+    if ! git clone --depth 1 ${REPO_REF:+"--branch" "$REPO_REF"} "$REPO_URL" helm-deployments.part >/dev/null 2>&1; then
+      rm -rf helm-deployments.part
+      fail "git clone failed. Is git installed and the repo reachable?"
+    fi
+    mv helm-deployments.part helm-deployments
+    cd helm-deployments
+  else
+    SCRIPT_PATH="$0"
+    while [ -L "$SCRIPT_PATH" ]; do
+      LINK="$(readlink "$SCRIPT_PATH")"
+      case "$LINK" in
+        /*) SCRIPT_PATH="$LINK" ;;
+        *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$LINK" ;;
+      esac
+    done
+    cd "$(dirname "$SCRIPT_PATH")/.."
+  fi
+}
 
 apply() {
   if [ "$DRY_RUN" = 1 ]; then
-    echo "# dry-run: kubectl apply -f - <<< $1 skipped"
     return 0
   fi
-  echo "# kubectl apply -f - <<< $1"
+  log "# kubectl apply -f - <<< $1"
   awk 'BEGIN{RS="---\n"} NF>0 {printf "%s---\n", $0}' | $KUBECTL apply --validate=false -f -
 }
 
@@ -112,10 +206,26 @@ apply() {
 # Create-if-absent everywhere: re-running install.sh never rotates an
 # existing secret, and mirrors only fill keys that are absent in
 # openwebui-secrets (a manually-set value is never clobbered).
+#
+# In dry-run mode nothing is written: existence probes are read-only
+# `get secret` calls, and anything that would be created is collected
+# into PLAN_NS / PLAN_SECRETS and reported by print_plan().
 # ---------------------------------------------------------------------------
 
 ensure_ns() {
+  # plan_ns in dry-run mode: never touch the cluster
+  if [ "$DRY_RUN" = 1 ]; then
+    plan_ns "$1"
+    return 0
+  fi
   $KUBECTL create namespace "$1" --dry-run=client -o yaml | $KUBECTL apply -f -
+}
+
+plan_ns() {
+  case " $PLAN_NS " in
+    *" $1 "*) return 0 ;;
+  esac
+  PLAN_NS="$PLAN_NS $1"
 }
 
 secret_exists() {
@@ -149,91 +259,115 @@ apply_secret() {
   emit_secret "$@" | awk 'BEGIN{RS="---\n"} NF>0 {printf "%s---\n", $0}' | $KUBECTL apply -n "$1" -f -
 }
 
-SECRETS_APPLIED=0
+plan_secret() {
+  # plan_secret ns name [note]
+  PLAN_SECRETS="$PLAN_SECRETS
+#     $1/$2${3:+ ($3)}"
+}
+
 gen_secret() {
   # gen_secret ns name key=value ...  - skip silently if secret exists
   ns=$1
   name=$2
-  if [ "$DRY_RUN" = 1 ]; then
-    return 0
-  fi
   if secret_exists "$ns" "$name"; then
     return 0
   fi
-  echo "# generating secret $ns/$name"
+  if [ "$DRY_RUN" = 1 ]; then
+    plan_secret "$ns" "$name"
+    return 0
+  fi
+  log_ok "# generating secret $ns/$name"
   apply_secret "$@"
   SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
 }
 
-# --- standalone random secrets -------------------------------------------
-ensure_ns openwebui
-gen_secret openwebui cloudnative-pg-cluster-openwebui \
-  username=openwebui "password=$(rand)"
-ensure_ns litellm
-gen_secret litellm cloudnative-pg-cluster-litellm \
-  username=litellm "password=$(rand)"
-gen_secret litellm litellm-secrets \
-  "PROXY_MASTER_KEY=sk-$(rand)"
-ensure_ns searxng
-gen_secret searxng searxng-secrets \
-  "SEARXNG_SECRET=$(rand)"
+generate_secrets() {
+  # --- standalone random secrets -------------------------------------------
+  ensure_ns openwebui
+  gen_secret openwebui cloudnative-pg-cluster-openwebui \
+    username=openwebui "password=$(rand)"
+  ensure_ns litellm
+  gen_secret litellm cloudnative-pg-cluster-litellm \
+    username=litellm "password=$(rand)"
+  gen_secret litellm litellm-secrets \
+    "PROXY_MASTER_KEY=sk-$(rand)"
+  ensure_ns searxng
+  gen_secret searxng searxng-secrets \
+    "SEARXNG_SECRET=$(rand)"
 
-# --- openwebui-secrets: generated once, then shared keys mirrored in ------
-ensure_ns openwebui
-if [ "$DRY_RUN" = 0 ] && ! secret_exists openwebui openwebui-secrets; then
-  echo "# generating secret openwebui/openwebui-secrets"
-  apply_secret openwebui openwebui-secrets \
-    "WEBUI_SECRET_KEY=$(rand)" \
-    "WEBUI_ADMIN_PASSWORD=$(rand)" \
-    OPENAI_API_KEY=sk-dummy
-  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
-fi
-
-# --- shared key: doc-ingestion API key -> openwebui EXTERNAL_DOCUMENT_LOADER
-ensure_ns doc-ingestion
-if [ "$DRY_RUN" = 0 ] && ! secret_exists doc-ingestion secrets; then
-  echo "# generating secret doc-ingestion/secrets (API key shared with openwebui)"
-  LOADER_KEY="$(rand)"
-  apply_secret doc-ingestion secrets "API_KEY=$LOADER_KEY"
-  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
-  if secret_exists openwebui openwebui-secrets \
-     && key_absent openwebui openwebui-secrets EXTERNAL_DOCUMENT_LOADER_API_KEY; then
-    $KUBECTL -n openwebui patch secret openwebui-secrets \
-      -p "{\"stringData\":{\"EXTERNAL_DOCUMENT_LOADER_API_KEY\":\"$LOADER_KEY\"}}"
+  # --- openwebui-secrets: generated once, then shared keys mirrored in ------
+  ensure_ns openwebui
+  if ! secret_exists openwebui openwebui-secrets; then
+    if [ "$DRY_RUN" = 1 ]; then
+      plan_secret openwebui openwebui-secrets "generated once, then shared keys mirrored in"
+    else
+      log_ok "# generating secret openwebui/openwebui-secrets"
+      apply_secret openwebui openwebui-secrets \
+        "WEBUI_SECRET_KEY=$(rand)" \
+        "WEBUI_ADMIN_PASSWORD=$(rand)" \
+        OPENAI_API_KEY=sk-dummy
+      SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+    fi
   fi
-fi
 
-# --- shared key: vllm API key -> openwebui RAG_OPENAI_API_KEY --------------
-ensure_ns vllm
-if [ "$DRY_RUN" = 0 ] && ! secret_exists vllm vllm-secret; then
-  echo "# generating secret vllm/vllm-secret (API key shared with openwebui RAG)"
-  VLLM_KEY="$(rand)"
-  apply_secret vllm vllm-secret "KEY=$VLLM_KEY"
-  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
-  if secret_exists openwebui openwebui-secrets \
-     && key_absent openwebui openwebui-secrets RAG_OPENAI_API_KEY; then
-    $KUBECTL -n openwebui patch secret openwebui-secrets \
-      -p "{\"stringData\":{\"RAG_OPENAI_API_KEY\":\"$VLLM_KEY\"}}"
+  # --- shared key: doc-ingestion API key -> openwebui EXTERNAL_DOCUMENT_LOADER
+  ensure_ns doc-ingestion
+  if ! secret_exists doc-ingestion secrets; then
+    if [ "$DRY_RUN" = 1 ]; then
+      plan_secret doc-ingestion secrets "API key shared with openwebui"
+    else
+      log_ok "# generating secret doc-ingestion/secrets (API key shared with openwebui)"
+      LOADER_KEY="$(rand)"
+      apply_secret doc-ingestion secrets "API_KEY=$LOADER_KEY"
+      SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+      if secret_exists openwebui openwebui-secrets \
+         && key_absent openwebui openwebui-secrets EXTERNAL_DOCUMENT_LOADER_API_KEY; then
+        $KUBECTL -n openwebui patch secret openwebui-secrets \
+          -p "{\"stringData\":{\"EXTERNAL_DOCUMENT_LOADER_API_KEY\":\"$LOADER_KEY\"}}"
+      fi
+    fi
   fi
-fi
 
-# --- shared key: litellm master key -> search-agent LLM key ----------------
-ensure_ns search-agent
-if [ "$DRY_RUN" = 0 ] && ! secret_exists search-agent search-agent-secret; then
-  if secret_exists litellm litellm-secrets; then
-    echo "# generating secret search-agent/search-agent-secret (LLM key from litellm-secrets)"
-    LLM_KEY="$($KUBECTL -n litellm get secret litellm-secrets -o jsonpath='{.data.PROXY_MASTER_KEY}' | base64 -d)"
-    apply_secret search-agent search-agent-secret \
-      SEARCH_AGENT_STAAN_API_KEY=dummy \
-      "SEARCH_AGENT_LLM_API_KEY=$LLM_KEY"
-  else
-    echo "# generating secret search-agent/search-agent-secret (stub; litellm-secrets not found yet - re-run install.sh after litellm syncs)"
-    apply_secret search-agent search-agent-secret \
-      SEARCH_AGENT_STAAN_API_KEY=dummy \
-      SEARCH_AGENT_LLM_API_KEY=sk-dummy
+  # --- shared key: vllm API key -> openwebui RAG_OPENAI_API_KEY --------------
+  ensure_ns vllm
+  if ! secret_exists vllm vllm-secret; then
+    if [ "$DRY_RUN" = 1 ]; then
+      plan_secret vllm vllm-secret "API key shared with openwebui RAG"
+    else
+      log_ok "# generating secret vllm/vllm-secret (API key shared with openwebui RAG)"
+      VLLM_KEY="$(rand)"
+      apply_secret vllm vllm-secret "KEY=$VLLM_KEY"
+      SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+      if secret_exists openwebui openwebui-secrets \
+         && key_absent openwebui openwebui-secrets RAG_OPENAI_API_KEY; then
+        $KUBECTL -n openwebui patch secret openwebui-secrets \
+          -p "{\"stringData\":{\"RAG_OPENAI_API_KEY\":\"$VLLM_KEY\"}}"
+      fi
+    fi
   fi
-  SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
-fi
+
+  # --- shared key: litellm master key -> search-agent LLM key ----------------
+  ensure_ns search-agent
+  if ! secret_exists search-agent search-agent-secret; then
+    if [ "$DRY_RUN" = 1 ]; then
+      plan_secret search-agent search-agent-secret "LLM key copied from litellm-secrets"
+    else
+      if secret_exists litellm litellm-secrets; then
+        log_ok "# generating secret search-agent/search-agent-secret (LLM key from litellm-secrets)"
+        LLM_KEY="$($KUBECTL -n litellm get secret litellm-secrets -o jsonpath='{.data.PROXY_MASTER_KEY}' | base64 -d)"
+        apply_secret search-agent search-agent-secret \
+          SEARCH_AGENT_STAAN_API_KEY=dummy \
+          "SEARCH_AGENT_LLM_API_KEY=$LLM_KEY"
+      else
+        log_ok "# generating secret search-agent/search-agent-secret (stub; litellm-secrets not found yet - re-run install.sh after litellm syncs)"
+        apply_secret search-agent search-agent-secret \
+          SEARCH_AGENT_STAAN_API_KEY=dummy \
+          SEARCH_AGENT_LLM_API_KEY=sk-dummy
+      fi
+      SECRETS_APPLIED=$((SECRETS_APPLIED + 1))
+    fi
+  fi
+}
 
 # --- ArgoCD itself ----------------------------------------------------------
 # Bootstrap a minimal, domain-free install. The chart-shaped everything is
@@ -241,25 +375,57 @@ fi
 # injects global.domain=argocd.<domain>); this bootstrap only needs
 # argocd-server up to accept the root Application. Idempotent: an
 # already-installed ArgoCD is left alone by the apply.
-if [ "$DRY_RUN" = 0 ]; then
-  echo "# helm template applications/argo-cd"
+bootstrap_argocd() {
+  [ "$DRY_RUN" = 0 ] || return 0
+  need_cmd helm
+  log "# helm template applications/argo-cd"
   ( cd applications && helm dependency build argo-cd >/dev/null 2>&1 && helm template argo-cd argo-cd --namespace argo-cd --set argo-cd.server.ingress.enabled=false --set argo-cd.configs.cm.url= ) | apply "applications/argo-cd"
-  echo "# waiting for argocd deployments..."
+  log_ok "# waiting for argocd deployments..."
   $KUBECTL rollout status deploy/argo-cd-argocd-server -n argo-cd --timeout=300s
-fi
+}
 
-if [ "$DRY_RUN" = 1 ]; then
-  echo "# dry-run summary: nothing applied"
-  echo "#   would generate secrets (only if absent):"
-  echo "#     openwebui/cloudnative-pg-cluster-openwebui"
-  echo "#     openwebui/openwebui-secrets (+ mirrored shared keys)"
-  echo "#     litellm/cloudnative-pg-cluster-litellm"
-  echo "#     litellm/litellm-secrets"
-  echo "#     searxng/searxng-secrets"
-  echo "#     doc-ingestion/secrets (API key shared with openwebui)"
-  echo "#     vllm/vllm-secret (API key shared with openwebui RAG)"
-  echo "#     search-agent/search-agent-secret (LLM key copied from litellm-secrets)"
-  echo "#   would apply: applications/argo-cd (minimal bootstrap, ns argo-cd), then wait for argocd-server rollout (up to 300s)"
-else
-  echo "# done. ArgoCD takes over from here"
-fi
+print_plan() {
+  log "# dry-run summary - no changes were made:"
+  log "#   namespaces to create:$(printf ' %s' "$PLAN_NS")"
+  log "#   secrets to generate (only if absent):"
+  if [ -n "$PLAN_SECRETS" ]; then
+    log "$PLAN_SECRETS"
+  else
+    log "#     (none - all present)"
+  fi
+  log "#   apply: applications/argo-cd (minimal bootstrap, ns argo-cd)"
+  log "#   wait: argocd-server rollout (up to 300s)"
+  log "#   after that ArgoCD syncs the child Applications"
+}
+
+main() {
+  # $0 names the script only when executed from a file; when piped via
+  # `curl | sh` it is the shell itself, so we must clone the repo.
+  case "$0" in
+    *install.sh) SELF_HOSTED=0 ;;
+    *) SELF_HOSTED=1 ;;
+  esac
+
+  parse_args "$@"
+  trap cleanup EXIT INT TERM
+
+  need_cmd kubectl
+  need_cmd openssl
+  if [ "$DRY_RUN" = 0 ]; then
+    need_cmd helm
+  fi
+
+  check_cluster
+  ensure_argocd_ns
+  resolve_repo
+  generate_secrets
+  bootstrap_argocd
+
+  if [ "$DRY_RUN" = 1 ]; then
+    print_plan
+  else
+    log_ok "# done. ArgoCD takes over from here"
+  fi
+}
+
+main "$@"
