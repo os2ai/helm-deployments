@@ -35,11 +35,13 @@ if [ -t 1 ] && [ -t 2 ]; then
   C_ERR="$(printf '\033[31m')"
   C_OK="$(printf '\033[32m')"
   C_DIM="$(printf '\033[2m')"
+  C_BOLD="$(printf '\033[1m')"
 else
   C_RESET=""
   C_ERR=""
   C_OK=""
   C_DIM=""
+  C_BOLD=""
 fi
 
 log() {
@@ -83,18 +85,16 @@ parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --help|-h)
-        cat <<'EOF'
-usage: sh install.sh [--help] [--dry-run] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]
-
-Install os2ai onto the cluster of the current kubectl context.
-Environment: OS2AI_REPO_URL, OS2AI_REPO_REF (defaults for --repo/--branch).
-
-  --dry-run           print the plan; touch nothing
-  --kubeconfig PATH   use PATH instead of KUBECONFIG/current context
-  --context NAME      use a specific context from the kubeconfig
-  --repo URL          clone from URL instead of this repo
-  --branch REF        install from REF (default HEAD)
-EOF
+        printf '%s\n' "usage: sh install.sh ${C_BOLD}[--help]${C_RESET} [--dry-run] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]"
+        printf '\n'
+        printf '%s\n' "Install os2ai onto the cluster of the current kubectl context."
+        printf '%s\n' "Environment: ${C_DIM}OS2AI_REPO_URL${C_RESET}, ${C_DIM}OS2AI_REPO_REF${C_RESET} (defaults for --repo/--branch)."
+        printf '\n'
+        printf '%s\n' "  ${C_OK}--dry-run${C_RESET}           print the plan; touch nothing"
+        printf '%s\n' "  ${C_OK}--kubeconfig PATH${C_RESET}   use PATH instead of KUBECONFIG/current context"
+        printf '%s\n' "  ${C_OK}--context NAME${C_RESET}      use a specific context from the kubeconfig"
+        printf '%s\n' "  ${C_OK}--repo URL${C_RESET}          clone from URL instead of this repo"
+        printf '%s\n' "  ${C_OK}--branch REF${C_RESET}        install from REF (default HEAD)"
         exit 0
         ;;
       --dry-run)
