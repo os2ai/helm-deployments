@@ -62,7 +62,7 @@
     kind: ClusterRoleBinding
 
 - name: openwebui
-  sync-wave: "2"
+  sync-wave: "4"
   project: openwebui
   namespace: openwebui
   automated: false
@@ -75,7 +75,7 @@
     - values.yaml
 
 - name: litellm
-  sync-wave: "2"
+  sync-wave: "1"
   project: litellm
   namespace: litellm
   automated: false
@@ -109,7 +109,7 @@
     - values.yaml
 
 - name: vllm
-  sync-wave: "2"
+  sync-wave: "1"
   project: vllm
   namespace: vllm
   automated: false
@@ -122,7 +122,7 @@
     - values.yaml
 
 - name: searxng
-  sync-wave: "2"
+  sync-wave: "1"
   project: searxng
   namespace: searxng
   automated: false
@@ -164,7 +164,7 @@
     - adgangskomponent-values.yaml
 
 - name: search-agent
-  sync-wave: "1"
+  sync-wave: "3"
   project: search-agent
   namespace: search-agent
   automated: true

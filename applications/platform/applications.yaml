@@ -67,7 +67,7 @@
 
 # Observability
 - name: prometheus-stack
-  sync-wave: "1"
+  sync-wave: "0"
   namespace: monitoring
   destinations:
   - kube-system
