@@ -42,6 +42,10 @@ kind: Application
 metadata:
   name: {{ .name }}
   namespace: argo-cd
+  {{- if index . "sync-wave" }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ index . "sync-wave" | quote }}
+  {{- end }}
 spec:
   project: {{ .project }}
   source:

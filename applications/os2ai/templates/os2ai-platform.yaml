@@ -7,6 +7,8 @@ kind: Application
 metadata:
   name: os2ai-platform
   namespace: argo-cd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
 spec:
   project: os2ai
   source:
