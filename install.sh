@@ -29,7 +29,14 @@ TARGET_REVISION="${OS2AI_TARGET_REVISION:-}"
 # Johnny's gitops repo: where the os2ai-gitops chart is scaffolded and
 # what the root Application tracks once he commits and pushes it
 GITOPS_REPO="${OS2AI_GITOPS_REPO:-}"
+# effective repoURL: user URL when given, otherwise the in-cluster interim
+# git server (set for real after parse_args)
+GITOPS_REPO_EFFECTIVE=""
 GITOPS_PATH="${OS2AI_GITOPS_PATH:-os2ai-gitops}"
+# interim in-cluster git server (used when --gitops-repo is not given)
+GIT_SERVER_NS="gitops-git"
+GIT_SERVER_REPO="os2ai-gitops.git"
+SCAFFOLD_EXISTS=0
 # where the app charts (applications/os2ai, platform, core) live
 APP_REPO="${OS2AI_APP_REPO:-https://github.com/os2ai/helm-deployments.git}"
 APP_REVISION="${OS2AI_APP_REVISION:-HEAD}"
@@ -122,7 +129,7 @@ parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --help|-h)
-        printf '%s\n' "usage: sh install.sh ${C_BOLD}[--help]${C_RESET} [--dry-run] --domain FQDN --gitops-repo URL [--gitops-path PATH] [--app-repo URL] [--app-revision REF] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]"
+        printf '%s\n' "usage: sh install.sh ${C_BOLD}[--help]${C_RESET} [--dry-run] --domain FQDN [--gitops-repo URL] [--gitops-path PATH] [--app-repo URL] [--app-revision REF] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]"
         printf '\n'
         printf '%s\n' "Install os2ai onto the cluster of the current kubectl context."
         printf '%s\n' "Scaffolds the per-cluster os2ai-gitops chart into ./${C_DIM}os2ai-gitops${C_RESET}/, applies it,"
@@ -130,7 +137,10 @@ parse_args() {
         printf '%s\n' "becomes the source of truth."
         printf '\n'
         printf '%s\n' "  ${C_OK}--domain FQDN${C_RESET}        cluster domain, e.g. ai.example.com (required)"
-        printf '%s\n' "  ${C_OK}--gitops-repo URL${C_RESET}    repo the root Application should track (required)"
+        printf '%s\n' "  ${C_OK}--gitops-repo URL${C_RESET}    repo the root Application should track (optional;"
+        printf '%s\n' "                                without it a temporary in-cluster git server hosts"
+        printf '%s\n' "                                the gitops chart until you hand over by re-running"
+        printf '%s\n' "                                with --gitops-repo)"
         printf '%s\n' "  ${C_OK}--gitops-path PATH${C_RESET}   subdir in cwd to scaffold into (default os2ai-gitops)"
         printf '%s\n' "  ${C_OK}--app-repo URL${C_RESET}       repo holding the app charts (default os2ai/helm-deployments)"
         printf '%s\n' "  ${C_OK}--app-revision REF${C_RESET}   app charts ref to track (default HEAD)"
@@ -484,7 +494,7 @@ generate_secrets() {
 }
 
 # ---------------------------------------------------------------------------
-# Scaffold Johnny's os2ai-gitops chart.
+# Scaffold the os2ai-gitops chart.
 #
 # The per-cluster definition should be owned by the cluster's operator,
 # not buried in the installer's monorepo. install.sh writes a complete
@@ -492,9 +502,10 @@ generate_secrets() {
 # with domain/revision baked in) into ./os2ai-gitops/ (or GITOPS_PATH).
 # The root Application has a SINGLE source: that repo+path — no more
 # two-source $gitops indirection, no install-time template overrides.
-# When he commits and pushes the scaffold, ArgoCD tracks his repo.
-#
-# Never runs git; next steps are printed instead. Refuses to overwrite.
+# The user never needs to run git to get a working install: in interim
+# mode (no --gitops-repo) the installer commits the scaffold and pushes
+# it to the in-cluster git server itself; with --gitops-repo the user
+# commits+pushes and ArgoCD tracks that repo.
 # ---------------------------------------------------------------------------
 scaffold_gitops() {
   # scaffold in the user's invocation directory, regardless of where the
@@ -503,15 +514,27 @@ scaffold_gitops() {
   if [ -z "$DOMAIN" ]; then
     fail "--domain is required (or OS2AI_DOMAIN): the cluster FQDN, e.g. ai.example.com"
   fi
-  if [ -z "$GITOPS_REPO" ]; then
-    fail "--gitops-repo is required (or OS2AI_GITOPS_REPO): the repo URL the root Application should track"
-  fi
   if [ -e "$GITOPS_PATH" ]; then
-    fail "refusing to overwrite existing $GITOPS_PATH (move it away or choose another --gitops-path)"
+    if [ -f "$GITOPS_PATH/Chart.yaml" ] && grep -q '^name: os2ai-gitops' "$GITOPS_PATH/Chart.yaml"; then
+      SCAFFOLD_EXISTS=1
+      log "# using existing scaffold in $GITOPS_PATH/"
+    else
+      fail "refusing to overwrite existing $GITOPS_PATH (move it away or choose another --gitops-path)"
+    fi
   fi
   if [ "$DRY_RUN" = 1 ]; then
     # plan-only: report what would be scaffolded, write nothing
     log "# would scaffold os2ai-gitops chart into $PWD/$GITOPS_PATH/"
+    return 0
+  fi
+  if [ "$SCAFFOLD_EXISTS" = 1 ]; then
+    # handover rerun: repoint the scaffold's own URLs to the new repo.
+    # This is the only case where an existing scaffold's URLs change;
+    # a plain interim re-run keeps them as-is.
+    if [ -n "$GITOPS_REPO" ]; then
+      sed -i "s|^\([[:space:]]*repoURL: \).*|\\1$GITOPS_REPO|" "$GITOPS_PATH/templates/seed.yaml"
+      sed -i "s|^\([[:space:]]*gitopsRepo: \).*|\\1$GITOPS_REPO|" "$GITOPS_PATH/values.yaml"
+    fi
     return 0
   fi
   log "# scaffolding os2ai-gitops chart into $PWD/$GITOPS_PATH/"
@@ -528,7 +551,7 @@ targetRevision: $TARGET_REVISION
 appRepo: $APP_REPO
 appRevision: $APP_REVISION
 # this chart's own home: the seed Application below tracks this repo+path
-gitopsRepo: $GITOPS_REPO
+gitopsRepo: $GITOPS_REPO_EFFECTIVE
 gitopsPath: $GITOPS_PATH
 
 platform:
@@ -603,7 +626,7 @@ metadata:
 spec:
   project: os2ai
   source:
-    repoURL: $GITOPS_REPO
+    repoURL: $GITOPS_REPO_EFFECTIVE
     path: $GITOPS_PATH
     targetRevision: HEAD
   destination:
@@ -617,6 +640,131 @@ spec:
       - CreateNamespace=true
 EOF
   log_ok "# scaffolded: $GITOPS_PATH/ (commit + push it to $GITOPS_REPO, then ArgoCD tracks your repo)"
+}
+
+# ---------------------------------------------------------------------------
+# Interim in-cluster git server.
+#
+# When --gitops-repo is not given, install.sh stands up a minimal
+# read-only git daemon (alpine/git + git-daemon apk, ~1Gi PVC) so the
+# install is fully self-contained: the scaffolded os2ai-gitops chart is
+# committed locally and pushed into the pod via git bundle + kubectl
+# exec - no network push path exists (no receive-pack over the wire).
+# Handover later: re-run install.sh --gitops-repo <URL>, push the same
+# scaffold, delete the gitops-git namespace.
+# ---------------------------------------------------------------------------
+interim_git_mode() {
+  [ "$DRY_RUN" = 0 ] && [ -z "$GITOPS_REPO" ]
+}
+
+deploy_git_server() {
+  interim_git_mode || return 0
+  ensure_ns "$GIT_SERVER_NS"
+  log "# deploying in-cluster git server ($GIT_SERVER_NS/gitops-git)"
+  cat <<EOF | apply "git-server"
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitops-git-data
+  namespace: $GIT_SERVER_NS
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitops-git
+  namespace: $GIT_SERVER_NS
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gitops-git
+  template:
+    metadata:
+      labels:
+        app: gitops-git
+    spec:
+      containers:
+      - name: git
+        image: alpine/git:v2.47.2
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+          apk add --no-cache git-daemon >/dev/null
+          mkdir -p /repos
+          if [ ! -f /repos/$GIT_SERVER_REPO/HEAD ]; then
+            git init -q --bare /repos/$GIT_SERVER_REPO
+          fi
+          exec git daemon --base-path=/repos --export-all --reuseaddr --port=9418 --verbose
+        ports:
+        - containerPort: 9418
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: data
+          mountPath: /repos
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: gitops-git-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitops-git
+  namespace: $GIT_SERVER_NS
+spec:
+  selector:
+    app: gitops-git
+  ports:
+  - port: 9418
+    targetPort: 9418
+EOF
+  log "# waiting for gitops-git deployment..."
+  $KUBECTL rollout status deploy/gitops-git -n "$GIT_SERVER_NS" --timeout=120s
+}
+
+seed_git_server() {
+  interim_git_mode || return 0
+  # bundle needs a writable temp dir of its own: TMPDIR_RUN is only set
+  # when we cloned the repo ourselves (SELF_HOSTED=1)
+  if [ -z "$TMPDIR_RUN" ]; then
+    need_cmd mktemp
+    TMPDIR_RUN="$(mktemp -d)"
+  fi
+  # the interim repo mirrors the external gitops repo layout: the chart
+  # lives at $GITOPS_PATH/ inside the repo, so os2ai-root's source
+  # (repoURL + path) is identical before and after handover. The commit
+  # is built in a temp parent dir - the user's scaffold directory stays
+  # git-free (no add -A in their cwd, no .git to collide with).
+  REPO_STAGE="$TMPDIR_RUN/interim-repo"
+  rm -rf "$REPO_STAGE"
+  mkdir -p "$REPO_STAGE/$GITOPS_PATH"
+  cp -R "$INVOCATION_DIR/$GITOPS_PATH/." "$REPO_STAGE/$GITOPS_PATH/"
+  git -C "$REPO_STAGE" init -q -b main
+  git -C "$REPO_STAGE" add -A
+  git -C "$REPO_STAGE" -c user.name=os2ai-installer -c user.email=os2ai@localhost commit -q -m "os2ai gitops scaffold" || true
+  git -C "$REPO_STAGE" bundle create "$TMPDIR_RUN/scaffold.bundle" --all >/dev/null
+  log "# pushing gitops chart into the in-cluster git server"
+  # import: clone on first run, fetch-update on later runs
+  if $KUBECTL -n "$GIT_SERVER_NS" exec deploy/gitops-git -- test -f "/repos/$GIT_SERVER_REPO/HEAD" >/dev/null 2>&1; then
+    $KUBECTL -n "$GIT_SERVER_NS" exec -i deploy/gitops-git -- sh -c \
+      "cat > /tmp/scaffold.bundle && git -C /repos/$GIT_SERVER_REPO fetch -q /tmp/scaffold.bundle '+refs/heads/*:refs/heads/*' && git -C /repos/$GIT_SERVER_REPO symbolic-ref HEAD refs/heads/main && git -C /repos/$GIT_SERVER_REPO update-server-info" \
+      < "$TMPDIR_RUN/scaffold.bundle"
+  else
+    $KUBECTL -n "$GIT_SERVER_NS" exec -i deploy/gitops-git -- sh -c \
+      "cat > /tmp/scaffold.bundle && git clone -q --bare /tmp/scaffold.bundle /repos/$GIT_SERVER_REPO && git -C /repos/$GIT_SERVER_REPO symbolic-ref HEAD refs/heads/main && git -C /repos/$GIT_SERVER_REPO update-server-info" \
+      < "$TMPDIR_RUN/scaffold.bundle"
+  fi
+  log_ok "# gitops chart pushed to in-cluster git ($GITOPS_REPO_EFFECTIVE)"
 }
 
 # --- ArgoCD itself ----------------------------------------------------------
@@ -642,7 +790,8 @@ bootstrap_argocd() {
   helm template os2ai "$INVOCATION_DIR/$GITOPS_PATH" | apply "$GITOPS_PATH"
   # seed: an Application tracking HIS repo. Stays Missing until he pushes
   # the scaffold; then it takes ownership and ArgoCD watches his repo.
-  log "# seeding os2ai-root Application (tracks $GITOPS_REPO @ $GITOPS_PATH)"
+  # In interim mode the URL is the in-cluster git server, already seeded.
+  log "# seeding os2ai-root Application (tracks $GITOPS_REPO_EFFECTIVE @ $GITOPS_PATH)"
   cat <<EOF | $KUBECTL apply -n argo-cd -f -
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -652,7 +801,7 @@ metadata:
 spec:
   project: os2ai
   source:
-    repoURL: $GITOPS_REPO
+    repoURL: $GITOPS_REPO_EFFECTIVE
     path: $GITOPS_PATH
     targetRevision: HEAD
   destination:
@@ -682,9 +831,13 @@ print_plan() {
   log "#   apply: applications/argo-cd (minimal bootstrap, ns argo-cd)"
   log "#   wait: argocd-server rollout (up to 300s)"
   log "#   scaffold: $GITOPS_PATH/ (os2ai-gitops chart, domain=$DOMAIN)"
+  if [ -z "$GITOPS_REPO" ]; then
+    log "#   deploy: gitops-git (in-cluster git server, ns $GIT_SERVER_NS, 1Gi PVC)"
+    log "#   seed: push $GITOPS_PATH/ into the in-cluster git server (git bundle via kubectl exec)"
+  fi
   log "#   apply: $GITOPS_PATH (os2ai AppProject + root Application)"
-  log "#   seed: os2ai-root Application tracking $GITOPS_REPO @ $GITOPS_PATH"
-  log "#   then: commit + push $GITOPS_PATH to $GITOPS_REPO - os2ai-root adopts it with zero drift"
+  log "#   seed: os2ai-root Application tracking $GITOPS_REPO_EFFECTIVE @ $GITOPS_PATH"
+  log "#   then: commit + push $GITOPS_PATH to $GITOPS_REPO_EFFECTIVE - os2ai-root adopts it with zero drift"
   log "#   after that ArgoCD syncs the child Applications"
 }
 
@@ -698,12 +851,22 @@ main() {
   esac
 
   parse_args "$@"
+  # effective repoURL: the user's repo, or the interim in-cluster git server
+  if [ -n "$GITOPS_REPO" ]; then
+    GITOPS_REPO_EFFECTIVE="$GITOPS_REPO"
+  else
+    GITOPS_REPO_EFFECTIVE="git://gitops-git.${GIT_SERVER_NS}.svc.cluster.local:9418/${GIT_SERVER_REPO}"
+  fi
   trap cleanup EXIT INT TERM
 
   need_cmd kubectl
   need_cmd openssl
   if [ "$DRY_RUN" = 0 ]; then
     need_cmd helm
+    # interim mode commits the scaffold locally (external-repo mode never runs git)
+    if [ -z "$GITOPS_REPO" ]; then
+      need_cmd git
+    fi
   fi
 
   check_cluster
@@ -712,10 +875,23 @@ main() {
   provision_watch_namespaces
   generate_secrets
   scaffold_gitops
+  deploy_git_server
+  seed_git_server
   bootstrap_argocd
 
   if [ "$DRY_RUN" = 1 ]; then
     print_plan
+  elif [ -z "$GITOPS_REPO" ]; then
+    log_ok "# done. ArgoCD takes over from here"
+    log "#   ArgoCD is syncing from the temporary in-cluster git server"
+    log "#   hand over to your own repo later: re-run install.sh --gitops-repo <URL>"
+    log "#   and push ./$GITOPS_PATH to it (git already initialized), then:"
+    log "#   kubectl delete ns $GIT_SERVER_NS"
+  elif [ "$SCAFFOLD_EXISTS" = 1 ]; then
+    log_ok "# done. ArgoCD takes over from here"
+    log "#   repointed os2ai-root to $GITOPS_REPO - push ./$GITOPS_PATH to it"
+    log "#   (git init -b main && git add -A && git commit && git push), and"
+    log "#   ArgoCD adopts it with zero drift; then: kubectl delete ns $GIT_SERVER_NS"
   else
     log_ok "# done. ArgoCD takes over from here"
     log "#   git add $GITOPS_PATH && git commit && git push to $GITOPS_REPO"
