@@ -2,7 +2,7 @@
 # Install os2ai onto a cluster.
 #
 # Works when piped from curl too - it clones the repo itself:
-#   curl -fsSL https://raw.githubusercontent.com/os2ai/helm-deployments/<branch>/example/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/os2ai/helm-deployments/<branch>/install.sh | sh
 #   ./install.sh                     # use the current kubectl context
 #   ./install.sh --dry-run           # print what would be applied
 #   ./install.sh --help              # this help
@@ -37,6 +37,15 @@ GITOPS_PATH="${OS2AI_GITOPS_PATH:-os2ai-gitops}"
 GIT_SERVER_NS="gitops-git"
 GIT_SERVER_REPO="os2ai-gitops.git"
 SCAFFOLD_EXISTS=0
+# bootstrap of missing dependencies (official static binaries into
+# ~/.local/bin, distro package manager only as git fallback)
+DEP_BIN_DIR=""
+DEP_INSTALLED=""
+PLATFORM="${PLATFORM:-}"
+# set to 1 by install_k0s_docker: the k0s cluster runs in the
+# k0s-controller docker container (darwin path) and deserves a
+# stop-the-cluster hint in the final output
+K0S_DOCKER=0
 # where the app charts (applications/os2ai, platform, core) live
 APP_REPO="${OS2AI_APP_REPO:-https://github.com/os2ai/helm-deployments.git}"
 APP_REVISION="${OS2AI_APP_REVISION:-HEAD}"
@@ -44,6 +53,9 @@ PLAN_NS=""
 PLAN_SECRETS=""
 SECRETS_APPLIED=0
 TMPDIR_RUN=""
+# set early: the k0s bootstrap runs before resolve_repo but writes its
+# kubeconfig next to the scaffold (the invocation cwd)
+INVOCATION_DIR="$(pwd)"
 
 # TTY-gated colors (webi-style): only colorize when stdout AND stderr are
 # terminals; captured or piped output stays plain and grep-able.
@@ -83,7 +95,7 @@ fail() {
 }
 
 usage() {
-  echo "usage: sh install.sh [--help] [--dry-run] [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]" >&2
+  echo "usage: sh install.sh [--help] [--dry-run] --domain FQDN [--kubeconfig PATH] [--context NAME] [--repo URL] [--branch REF]" >&2
   exit 2
 }
 
@@ -123,6 +135,364 @@ print_banner() {
 \e[49m                                                                                \e[m\n\
 \e[49m                                                                                \e[m\n"
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Dependency bootstrap.
+#
+# Missing tools are installed as official static binaries into
+# ~/.local/bin (on PATH if possible) - kubectl and helm ship static
+# binaries; git has no canonical static build, so it falls back to the
+# distro package manager (no sudo available: fail with instructions).
+# Checksums verified where upstream publishes them (kubectl, helm).
+#
+# If no cluster is reachable AND no usable kubeconfig exists, a k0s
+# single-node cluster is bootstrapped (official k0s binary, systemd
+# unit, kubeconfig written to <cwd>/k0s-kubeconfig and exported as
+# KUBECONFIG for this run and the printed next steps).
+# ---------------------------------------------------------------------------
+ensure_local_bin() {
+  if [ -z "$DEP_BIN_DIR" ]; then
+    DEP_BIN_DIR="${DEP_BIN_DIR_OVERRIDE:-$HOME/.local/bin}"
+    mkdir -p "$DEP_BIN_DIR"
+    case ":$PATH:" in
+      *":$DEP_BIN_DIR:"*) ;;
+      *) PATH="$DEP_BIN_DIR:$PATH" ;;
+    esac
+  fi
+}
+
+arch_tag() {
+  case "$(uname -m)" in
+    x86_64) echo amd64 ;;
+    aarch64|arm64) echo arm64 ;;
+    *) fail "unsupported architecture: $(uname -m)" ;;
+  esac
+}
+
+verify_sha256() {
+  # verify_sha256 <expected-hex> <file> - compute with openssl (portable,
+  # GNU sha256sum is absent on macOS) and string-compare. NOTE: sha256sum
+  # -c style checking on stdin does NOT work with openssl dgst.
+  local ACTUAL
+  ACTUAL="$(openssl dgst -sha256 -r "$2" 2>/dev/null | cut -d' ' -f1)" \
+    || fail "cannot hash $2"
+  [ "$ACTUAL" = "$1" ] || fail "checksum mismatch for $2 - refusing to install"
+}
+
+check_platform() {
+  # sets PLATFORM; an env-preset PLATFORM is honored only for the two
+  # supported values (PLATFORM=darwin doubles as a test hook for the
+  # docker path on Linux); anything else is detected from uname
+  case "${PLATFORM:-}" in
+    linux|darwin) return 0 ;;
+  esac
+  case "$(uname -s)" in
+    Linux)  PLATFORM=linux ;;
+    Darwin) PLATFORM=darwin ;;
+    *) fail "unsupported platform: $(uname -s)" ;;
+  esac
+}
+
+dl() {
+  # dl url dest - curl with progress hidden, failures fatal
+  $CURL -fsSL --retry 3 --max-time 300 "$1" -o "$2" \
+    || fail "download failed: $1"
+}
+
+install_kubectl() {
+  log "# installing kubectl -> $DEP_BIN_DIR/kubectl"
+  local VER ARCH SUM
+  VER="$($CURL -fsSL --max-time 30 https://dl.k8s.io/release/stable.txt)" \
+    || fail "could not determine latest kubectl version"
+  ARCH="$(arch_tag)"
+  dl "https://dl.k8s.io/release/${VER}/bin/${PLATFORM}/${ARCH}/kubectl" "$DEP_BIN_DIR/kubectl"
+  SUM="$($CURL -fsSL --max-time 30 "https://dl.k8s.io/release/${VER}/bin/${PLATFORM}/${ARCH}/kubectl.sha256")" \
+    || fail "could not fetch kubectl checksum"
+  verify_sha256 "$SUM" "$DEP_BIN_DIR/kubectl"
+  chmod +x "$DEP_BIN_DIR/kubectl"
+  DEP_INSTALLED="$DEP_INSTALLED kubectl@$VER"
+}
+
+install_helm() {
+  log "# installing helm -> $DEP_BIN_DIR/helm"
+  local VER ARCH URL SUM
+  VER="$($CURL -fsSL --max-time 30 https://api.github.com/repos/helm/helm/releases/latest \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$VER" ] || fail "could not determine latest helm version"
+  ARCH="$(arch_tag)"
+  URL="https://get.helm.sh/helm-${VER}-${PLATFORM}-${ARCH}.tar.gz"
+  dl "$URL" "$TMPDIR_RUN/helm.tgz"
+  SUM="$($CURL -fsSL --max-time 30 "${URL}.sha256sum" | cut -d' ' -f1)" \
+    || fail "could not fetch helm checksum"
+  verify_sha256 "$SUM" "$TMPDIR_RUN/helm.tgz"
+  tar -xzf "$TMPDIR_RUN/helm.tgz" -C "$TMPDIR_RUN"
+  mv "$TMPDIR_RUN/${PLATFORM}-${ARCH}/helm" "$DEP_BIN_DIR/helm"
+  chmod +x "$DEP_BIN_DIR/helm"
+  DEP_INSTALLED="$DEP_INSTALLED helm@$VER"
+}
+
+install_git_pkg() {
+  # git: no canonical static build - distro package manager fallback
+  log "# installing git via the system package manager"
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update -qq && sudo apt-get install -y -qq git \
+      || fail "apt-get install git failed"
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y -q git || fail "dnf install git failed"
+  elif command -v yum >/dev/null 2>&1; then
+    sudo yum install -y -q git || fail "yum install git failed"
+  elif command -v apk >/dev/null 2>&1; then
+    sudo apk add --no-cache git || fail "apk add git failed"
+  elif command -v zypper >/dev/null 2>&1; then
+    sudo zypper --non-interactive install git || fail "zypper install git failed"
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -S --noconfirm --needed git || fail "pacman install git failed"
+  elif command -v brew >/dev/null 2>&1; then
+    brew install git || fail "brew install git failed"
+  else
+    fail "git is missing and no supported package manager found (apt/dnf/yum/apk/zypper/pacman/brew) - install git manually"
+  fi
+  DEP_INSTALLED="$DEP_INSTALLED git"
+}
+
+install_openssl_pkg() {
+  if command -v openssl >/dev/null 2>&1; then
+    return 0
+  fi
+  log "# installing openssl via the system package manager"
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get install -y -qq openssl || fail "apt-get install openssl failed"
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y -q openssl || fail "dnf install openssl failed"
+  elif command -v apk >/dev/null 2>&1; then
+    sudo apk add --no-cache openssl || fail "apk add openssl failed"
+  elif command -v brew >/dev/null 2>&1; then
+    brew install openssl || fail "brew install openssl failed"
+  else
+    fail "openssl is missing and no supported package manager found - install openssl manually"
+  fi
+  DEP_INSTALLED="$DEP_INSTALLED openssl"
+}
+
+install_curl() {
+  if command -v curl >/dev/null 2>&1; then
+    CURL="curl"
+    return 0
+  fi
+  # curl is the bootstrap tool itself; install via the package manager.
+  # No wget fallback: $CURL call sites use curl-only flags (-fsSL,
+  # --max-time, -o), so a wget CURL produced garbage downloads.
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get install -y -qq curl || fail "apt-get install curl failed"
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y -q curl || fail "dnf install curl failed"
+  elif command -v yum >/dev/null 2>&1; then
+    sudo yum install -y -q curl || fail "yum install curl failed"
+  elif command -v apk >/dev/null 2>&1; then
+    sudo apk add --no-cache curl || fail "apk add curl failed"
+  elif command -v zypper >/dev/null 2>&1; then
+    sudo zypper --non-interactive install curl || fail "zypper install curl failed"
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -S --noconfirm --needed curl || fail "pacman install curl failed"
+  elif command -v brew >/dev/null 2>&1; then
+    brew install curl || fail "brew install curl failed"
+  else
+    fail "curl is missing and no supported package manager found (apt/dnf/yum/apk/zypper/pacman/brew) - install curl manually"
+  fi
+  CURL="curl"
+}
+
+bootstrap_dependencies() {
+  install_curl
+  ensure_local_bin
+  command -v kubectl >/dev/null 2>&1 || install_kubectl
+  if [ "$DRY_RUN" = 0 ]; then
+    command -v helm >/dev/null 2>&1 || install_helm
+    # interim mode commits the scaffold locally (external-repo mode never runs git)
+    if [ -z "$GITOPS_REPO" ]; then
+      command -v git >/dev/null 2>&1 || install_git_pkg
+    fi
+  fi
+  command -v openssl >/dev/null 2>&1 || install_openssl_pkg
+  log_dim "# tools: kubectl=$(command -v kubectl) helm=$(command -v helm 2>/dev/null || echo MISSING) git=$(command -v git 2>/dev/null || echo MISSING) openssl=$(command -v openssl)"
+}
+
+# --- k0s single-node bootstrap ----------------------------------------------
+# No cluster reachable and no usable kubeconfig: install k0s single-node
+# (controller+worker in one process) as a systemd service, wait for the
+# node to go Ready, and export the admin kubeconfig for the rest of the
+# run. Requires root (directly or via sudo) and systemd.
+install_k0s() {
+  local ARCH URL SUM
+  log "# no cluster reachable and no kubeconfig - bootstrapping k0s single-node"
+  [ "$(uname -s)" = Linux ] || fail "k0s bootstrap requires Linux"
+  command -v systemctl >/dev/null 2>&1 || fail "k0s bootstrap requires systemd"
+  command -v sudo >/dev/null 2>&1 || [ "$(id -u)" = 0 ] \
+    || fail "k0s bootstrap requires root (sudo not found)"
+  ARCH="$(arch_tag)"
+  VER="$($CURL -fsSL --max-time 30 https://api.github.com/repos/k0sproject/k0s/releases/latest \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$VER" ] || fail "could not determine latest k0s version"
+  case "$VER" in
+    v*) ;;
+    *) VER="v$VER" ;;
+  esac
+  URL="https://github.com/k0sproject/k0s/releases/download/${VER}/k0s-${VER}-${ARCH}"
+  log "# installing k0s ${VER} -> /usr/local/bin/k0s"
+  dl "$URL" "$TMPDIR_RUN/k0s"
+  chmod +x "$TMPDIR_RUN/k0s"
+  if [ "$(id -u)" = 0 ]; then
+    mv "$TMPDIR_RUN/k0s" /usr/local/bin/k0s
+  else
+    sudo mv "$TMPDIR_RUN/k0s" /usr/local/bin/k0s
+  fi
+  log "# installing k0s single-node (controller + worker)"
+  # k0s's bundled metrics-server (aggregated APIService) breaks the
+  # apiserver's protobuf /openapi/v2 with a permanent 503, which wedges
+  # ArgoCD's cluster cache in "the server is currently unable to handle
+  # the request". Nothing in the os2ai install consumes metrics APIs.
+  if [ "$(id -u)" = 0 ]; then
+    k0s install controller --single --disable-components=metrics-server
+    k0s start
+  else
+    sudo k0s install controller --single --disable-components=metrics-server
+    sudo k0s start
+  fi
+  # kubeconfig: write next to the scaffold so it survives the run
+  K0S_KUBECONFIG="$INVOCATION_DIR/k0s-kubeconfig"
+  log "# writing admin kubeconfig to $K0S_KUBECONFIG"
+  if [ "$(id -u)" = 0 ]; then
+    k0s kubeconfig admin --out "$K0S_KUBECONFIG"
+  else
+    sudo k0s kubeconfig admin --out "$K0S_KUBECONFIG"
+    sudo chown "$(id -u):$(id -g)" "$K0S_KUBECONFIG"
+  fi
+  export KUBECONFIG="$K0S_KUBECONFIG"
+  # rebuild KUBECTL so it picks up the new KUBECONFIG (no --kubeconfig
+  # flag was given, otherwise we would not be here)
+  KUBECTL="kubectl"
+  wait_node_ready
+  log_ok "# k0s cluster is up (node Ready)"
+  DEP_INSTALLED="$DEP_INSTALLED k0s@$VER"
+  # os2ai installs workloads cluster-wide; single-node k0s runs them
+  # fine, but tainted control-plane planes would not - single-node
+  # k0s ships untainted, nothing to do.
+}
+
+# wait_node_ready - poll until the first node reports Ready (uses $KUBECTL);
+# shared by install_k0s and install_k0s_docker
+wait_node_ready() {
+  log "# waiting for node Ready (up to 5 minutes)..."
+  local i=0
+  while [ $i -lt 60 ]; do
+    if $KUBECTL get nodes -o jsonpath='{.items[0].status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -q True; then
+      break
+    fi
+    sleep 5
+    i=$((i + 1))
+  done
+  [ $i -lt 60 ] || fail "k0s node did not become Ready in 5 minutes - check the k0s logs (docker path: docker logs k0s-controller; systemd: journalctl -u k0scontroller -e)"
+}
+
+# ensure_docker_macos - macOS prerequisite for k0s-in-docker: reach a
+# running docker daemon, otherwise install docker CLI + colima via brew.
+ensure_docker_macos() {
+  if docker info >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v docker >/dev/null 2>&1; then
+    fail "docker is installed but the daemon is not running - start Docker Desktop or run: colima start"
+  fi
+  if ! command -v brew >/dev/null 2>&1; then
+    fail "docker is missing and Homebrew is not installed - install Docker Desktop (https://docs.docker.com/get-docker/) or Homebrew (https://brew.sh) and re-run"
+  fi
+  log "# installing docker CLI + colima via Homebrew"
+  brew install docker colima || fail "brew install docker colima failed"
+  log "# starting colima (docker VM)"
+  colima start || fail "colima start failed - run: colima start -v and check colima logs"
+  local i=0
+  while [ $i -lt 24 ]; do
+    if docker info >/dev/null 2>&1; then
+      break
+    fi
+    sleep 5
+    i=$((i + 1))
+  done
+  [ $i -lt 24 ] || fail "colima did not start - run: colima start -v and check colima logs"
+  log_ok "# docker daemon is up"
+}
+
+# install_k0s_docker - macOS path: k0s controller+worker in one privileged
+# container (official k0s-in-docker mode), then extract the admin kubeconfig
+# and rewrite the server URL to localhost.
+install_k0s_docker() {
+  log "# no cluster reachable and no kubeconfig - bootstrapping k0s in docker (macOS)"
+  ensure_docker_macos
+  local K0S_VER K0S_TAG
+  K0S_VER="$($CURL -fsSL --max-time 30 https://api.github.com/repos/k0sproject/k0s/releases/latest \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$K0S_VER" ] || fail "could not determine latest k0s version"
+  case "$K0S_VER" in
+    v*) ;;
+    *) K0S_VER="v$K0S_VER" ;;
+  esac
+  # docker tags use a dash instead of '+': v1.37.3+k0s.0 -> v1.37.3-k0s.0
+  K0S_TAG="${K0S_VER//+/-}"
+  # guard against the tag scheme changing (dash -> plus or otherwise)
+  docker manifest inspect "docker.io/k0sproject/k0s:${K0S_TAG}" >/dev/null 2>&1 \
+    || fail "docker image docker.io/k0sproject/k0s:${K0S_TAG} not found - check the k0s docker tag scheme"
+  # idempotent re-run: reuse a healthy container
+  if [ "$(docker inspect -f '{{.State.Running}}' k0s-controller 2>/dev/null)" = "true" ]; then
+    log "# k0s container already running - reusing it"
+  else
+    docker rm -f k0s-controller >/dev/null 2>&1 || true
+    log "# starting k0s ${K0S_VER} in a privileged container (k0s-controller)"
+    # --single implies --enable-worker AND untaints the node (plain
+    # --enable-worker leaves node-role.kubernetes.io/control-plane
+    # NoSchedule, which blocks every workload pod on the single node)
+    docker run -d --name k0s-controller --hostname k0s-controller \
+      -v /var/lib/k0s -v /var/log/pods \
+      --tmpfs /run \
+      --privileged \
+      -p 6443:6443 \
+      "docker.io/k0sproject/k0s:${K0S_TAG}" \
+      k0s controller --single --disable-components=metrics-server \
+      || fail "docker run k0s-controller failed - check: docker logs k0s-controller"
+  fi
+  # wait for k0s inside the container (up to 5 minutes)
+  log "# waiting for k0s to come up in the container (up to 5 minutes)..."
+  local i=0
+  while [ $i -lt 60 ]; do
+    if docker exec k0s-controller k0s status >/dev/null 2>&1; then
+      break
+    fi
+    sleep 5
+    i=$((i + 1))
+  done
+  [ $i -lt 60 ] || fail "k0s container did not become ready in 5 minutes - check: docker logs k0s-controller"
+  # k0s's bundled metrics-server (aggregated APIService) breaks the
+  # apiserver's protobuf /openapi/v2 with a permanent 503, which wedges
+  # ArgoCD's cluster cache in "the server is currently unable to handle
+  # the request". Nothing in the os2ai install consumes metrics APIs,
+  # so the container starts with --disable-components=metrics-server.
+  log "# k0s started without metrics-server (its protobuf /openapi/v2 503 wedges ArgoCD)"
+  # kubeconfig: write next to the scaffold so it survives the run
+  K0S_KUBECONFIG="$INVOCATION_DIR/k0s-kubeconfig"
+  log "# writing admin kubeconfig to $K0S_KUBECONFIG"
+  docker exec k0s-controller k0s kubeconfig admin > "$K0S_KUBECONFIG" \
+    || fail "could not extract kubeconfig from k0s-controller"
+  # the container-internal server URL is not reachable from the host;
+  # rewrite it to localhost (temp-file sed, no sed -i)
+  sed "s|https://[^:]*:6443|https://localhost:6443|" \
+    "$K0S_KUBECONFIG" > "$K0S_KUBECONFIG.tmp" \
+    && mv "$K0S_KUBECONFIG.tmp" "$K0S_KUBECONFIG"
+  export KUBECONFIG="$K0S_KUBECONFIG"
+  KUBECTL="kubectl"
+  wait_node_ready
+  log_ok "# k0s cluster is up (node Ready)"
+  DEP_INSTALLED="$DEP_INSTALLED k0s-docker@$K0S_VER"
+  K0S_DOCKER=1
 }
 
 parse_args() {
@@ -303,7 +673,7 @@ apply() {
 # secrets are generated here. Three keys are SHARED between charts and are
 # generated once, then mirrored (doc-ingestion->openwebui, vllm->openwebui,
 # litellm->search-agent). External credentials (OPENAI keys, S3, Staan) stay
-# stubbed/manual - see example/README.md.
+# stubbed/manual - see README.md.
 #
 # Create-if-absent everywhere: re-running install.sh never rotates an
 # existing secret, and mirrors only fill keys that are absent in
@@ -478,7 +848,7 @@ generate_secrets() {
     else
       if secret_exists litellm litellm-secrets; then
         log_ok "# generating secret search-agent/search-agent-secret (LLM key from litellm-secrets)"
-        LLM_KEY="$($KUBECTL -n litellm get secret litellm-secrets -o jsonpath='{.data.PROXY_MASTER_KEY}' | base64 -d)"
+        LLM_KEY="$($KUBECTL -n litellm get secret litellm-secrets -o jsonpath='{.data.PROXY_MASTER_KEY}' | base64 -d 2>/dev/null || base64 -D)"
         apply_secret search-agent search-agent-secret \
           SEARCH_AGENT_STAAN_API_KEY=dummy \
           "SEARCH_AGENT_LLM_API_KEY=$LLM_KEY"
@@ -532,8 +902,14 @@ scaffold_gitops() {
     # This is the only case where an existing scaffold's URLs change;
     # a plain interim re-run keeps them as-is.
     if [ -n "$GITOPS_REPO" ]; then
-      sed -i "s|^\([[:space:]]*repoURL: \).*|\\1$GITOPS_REPO|" "$GITOPS_PATH/templates/seed.yaml"
-      sed -i "s|^\([[:space:]]*gitopsRepo: \).*|\\1$GITOPS_REPO|" "$GITOPS_PATH/values.yaml"
+      # portable replace: GNU sed -i needs no suffix, BSD sed needs -i ''
+      # - do it as write-temp-then-mv instead
+      sed "s|^\([[:space:]]*repoURL: \).*|\\1$GITOPS_REPO|" \
+        "$GITOPS_PATH/templates/seed.yaml" > "$GITOPS_PATH/templates/seed.yaml.tmp" \
+        && mv "$GITOPS_PATH/templates/seed.yaml.tmp" "$GITOPS_PATH/templates/seed.yaml"
+      sed "s|^\([[:space:]]*gitopsRepo: \).*|\\1$GITOPS_REPO|" \
+        "$GITOPS_PATH/values.yaml" > "$GITOPS_PATH/values.yaml.tmp" \
+        && mv "$GITOPS_PATH/values.yaml.tmp" "$GITOPS_PATH/values.yaml"
     fi
     return 0
   fi
@@ -639,7 +1015,11 @@ spec:
     syncOptions:
       - CreateNamespace=true
 EOF
-  log_ok "# scaffolded: $GITOPS_PATH/ (commit + push it to $GITOPS_REPO, then ArgoCD tracks your repo)"
+  if [ -n "$GITOPS_REPO" ]; then
+    log_ok "# scaffolded: $GITOPS_PATH/ (commit + push it to $GITOPS_REPO, then ArgoCD tracks your repo)"
+  else
+    log_ok "# scaffolded: $GITOPS_PATH/ (pushed to the in-cluster git server; hand over later with --gitops-repo)"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -661,6 +1041,34 @@ deploy_git_server() {
   interim_git_mode || return 0
   ensure_ns "$GIT_SERVER_NS"
   log "# deploying in-cluster git server ($GIT_SERVER_NS/gitops-git)"
+  # bootstrap clusters (k0s single-node, both bare-metal and in-docker)
+  # ship no StorageClass, so the gitops-git PVC would never bind. On
+  # those clusters create a matching hostPath PV (single node, host
+  # path == the container's /var/lib/k0s volume); real clusters have
+  # a default StorageClass and need nothing.
+  if [ "$($KUBECTL get storageclass -o name 2>/dev/null | wc -l)" = 0 ]; then
+    log "# no StorageClass in the cluster - creating hostPath PV for $GIT_SERVER_NS"
+    cat <<EOF | apply "git-server-pv"
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: gitops-git-data
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Delete
+  hostPath:
+    path: /var/lib/gitops-git-data
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gitops-git-hostpath
+provisioner: kubernetes.io/no-provisioner
+volumeBindingMode: WaitForFirstConsumer
+EOF
+  fi
   cat <<EOF | apply "git-server"
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -781,7 +1189,7 @@ bootstrap_argocd() {
   cd "$REPO_DIR"
   log "# helm template applications/argo-cd"
   ( cd applications && helm dependency build argo-cd >/dev/null 2>&1 && helm template argo-cd argo-cd --namespace argo-cd --set argo-cd.server.ingress.enabled=false --set argo-cd.configs.cm.url= ) | apply "applications/argo-cd"
-  log_ok "# waiting for argocd deployments..."
+  log "# waiting for argocd deployments..."
   $KUBECTL rollout status deploy/argo-cd-argocd-server -n argo-cd --timeout=300s
   # apply-now: render the scaffolded chart and apply it immediately, so
   # the cluster is live now. When Johnny pushes the identical scaffold
@@ -859,13 +1267,31 @@ main() {
   fi
   trap cleanup EXIT INT TERM
 
-  need_cmd kubectl
-  need_cmd openssl
-  if [ "$DRY_RUN" = 0 ]; then
-    need_cmd helm
-    # interim mode commits the scaffold locally (external-repo mode never runs git)
-    if [ -z "$GITOPS_REPO" ]; then
-      need_cmd git
+  check_platform
+  bootstrap_dependencies
+  if [ -n "$DEP_INSTALLED" ]; then
+    log_ok "# installed missing dependencies:$DEP_INSTALLED"
+    log "#   (binaries in $DEP_BIN_DIR - ensure it is on PATH in future shells)"
+  fi
+
+  # kubectl must exist before cluster detection (bootstrap_dependencies
+  # guarantees it). If --kubeconfig was given explicitly, the user owns
+  # the target: no k0s bootstrap. Otherwise: no reachable cluster AND no
+  # usable kubeconfig -> k0s single-node bootstrap.
+  if [ "$DRY_RUN" = 0 ] && [ "$KUBECTL" = "kubectl" ]; then
+    if ! kubectl version >/dev/null 2>&1 \
+       && ! [ -s "${KUBECONFIG:-$HOME/.kube/config}" ]; then
+      # TMPDIR_RUN may not exist yet (resolve_repo creates it later);
+      # k0s download needs a temp dir now
+      if [ -z "$TMPDIR_RUN" ]; then
+        need_cmd mktemp
+        TMPDIR_RUN="$(mktemp -d)"
+      fi
+      if [ "$PLATFORM" = linux ]; then
+        install_k0s
+      else
+        install_k0s_docker
+      fi
     fi
   fi
 
@@ -878,6 +1304,8 @@ main() {
   deploy_git_server
   seed_git_server
   bootstrap_argocd
+
+  [ "$SECRETS_APPLIED" = 0 ] || log_ok "# generated $SECRETS_APPLIED secrets (existing secrets were left untouched)"
 
   if [ "$DRY_RUN" = 1 ]; then
     print_plan
@@ -896,6 +1324,10 @@ main() {
     log_ok "# done. ArgoCD takes over from here"
     log "#   git add $GITOPS_PATH && git commit && git push to $GITOPS_REPO"
     log "#   ArgoCD then tracks YOUR repo as the source of truth"
+  fi
+
+  if [ "$PLATFORM" = darwin ] && { [ "$K0S_DOCKER" = 1 ] || docker inspect k0s-controller >/dev/null 2>&1; }; then
+    log "#   to stop the cluster later: docker rm -f k0s-controller"
   fi
 }
 
