@@ -65,12 +65,14 @@ if [ -t 1 ] && [ -t 2 ]; then
   C_OK="$(printf '\033[32m')"
   C_DIM="$(printf '\033[2m')"
   C_BOLD="$(printf '\033[1m')"
+  C_WARN="$(printf '\033[33m')"
 else
   C_RESET=""
   C_ERR=""
   C_OK=""
   C_DIM=""
   C_BOLD=""
+  C_WARN=""
 fi
 
 log() {
@@ -87,6 +89,10 @@ log_ok() {
 
 log_dim() {
   printf '%s\n' "${C_DIM}$*${C_RESET}"
+}
+
+log_warn() {
+  printf '%s\n' "${C_WARN}$*${C_RESET}"
 }
 
 fail() {
@@ -887,7 +893,8 @@ scaffold_gitops() {
   # script cd'd to reach the charts
   cd "$INVOCATION_DIR"
   if [ -z "$DOMAIN" ]; then
-    fail "--domain is required (or OS2AI_DOMAIN): the cluster FQDN, e.g. ai.example.com"
+    log_warn "--domain not given (or OS2AI_DOMAIN): defaulting to localhost (example.com-style FQDNs are expected for real installs)"
+    DOMAIN="localhost"
   fi
   if [ -e "$GITOPS_PATH" ]; then
     if [ -f "$GITOPS_PATH/Chart.yaml" ] && grep -q '^name: os2ai-gitops' "$GITOPS_PATH/Chart.yaml"; then
