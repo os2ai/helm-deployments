@@ -1038,7 +1038,7 @@ EOF
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: os2ai-root
+  name: os2ai-deployment
   namespace: argo-cd
 spec:
   project: os2ai
@@ -1190,7 +1190,7 @@ seed_git_server() {
     TMPDIR_RUN="$(mktemp -d)"
   fi
   # the interim repo mirrors the external gitops repo layout: the chart
-  # lives at $GITOPS_PATH/ inside the repo, so os2ai-root's source
+  # lives at $GITOPS_PATH/ inside the repo, so os2ai-deployment's source
   # (repoURL + path) is identical before and after handover. The commit
   # is built in a temp parent dir - the user's scaffold directory stays
   # git-free (no add -A in their cwd, no .git to collide with).
@@ -1240,12 +1240,12 @@ bootstrap_argocd() {
   # seed: an Application tracking HIS repo. Stays Missing until he pushes
   # the scaffold; then it takes ownership and ArgoCD watches his repo.
   # In interim mode the URL is the in-cluster git server, already seeded.
-  log "# seeding os2ai-root Application (tracks $GITOPS_REPO_EFFECTIVE @ $GITOPS_PATH)"
+  log "# seeding os2ai-deployment Application (tracks $GITOPS_REPO_EFFECTIVE @ $GITOPS_PATH)"
   cat <<EOF | $KUBECTL apply -n argo-cd -f -
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: os2ai-root
+  name: os2ai-deployment
   namespace: argo-cd
 spec:
   project: os2ai
@@ -1285,8 +1285,8 @@ print_plan() {
     log "#   seed: push $GITOPS_PATH/ into the in-cluster git server (git bundle via kubectl exec)"
   fi
   log "#   apply: $GITOPS_PATH (os2ai AppProject + root Application)"
-  log "#   seed: os2ai-root Application tracking $GITOPS_REPO_EFFECTIVE @ $GITOPS_PATH"
-  log "#   then: commit + push $GITOPS_PATH to $GITOPS_REPO_EFFECTIVE - os2ai-root adopts it with zero drift"
+  log "#   seed: os2ai-deployment Application tracking $GITOPS_REPO_EFFECTIVE @ $GITOPS_PATH"
+  log "#   then: commit + push $GITOPS_PATH to $GITOPS_REPO_EFFECTIVE - os2ai-deployment adopts it with zero drift"
   log "#   after that ArgoCD syncs the child Applications"
 }
 
@@ -1361,7 +1361,7 @@ main() {
     log "#   kubectl delete ns $GIT_SERVER_NS"
   elif [ "$SCAFFOLD_EXISTS" = 1 ]; then
     log_ok "# done. ArgoCD takes over from here"
-    log "#   repointed os2ai-root to $GITOPS_REPO - push ./$GITOPS_PATH to it"
+    log "#   repointed os2ai-deployment to $GITOPS_REPO - push ./$GITOPS_PATH to it"
     log "#   (git init -b main && git add -A && git commit && git push), and"
     log "#   ArgoCD adopts it with zero drift; then: kubectl delete ns $GIT_SERVER_NS"
   else
