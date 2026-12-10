@@ -1,0 +1,31 @@
+{{- $coreValues := .Values.core | default dict }}
+{{- if $coreValues.enabled }}
+{{- $defaultValues := dict "domain" .Values.domain "repoURL" .Values.repoURL "targetRevision" .Values.targetRevision }}
+{{- $mergedValues := merge (deepCopy $coreValues) $defaultValues }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: os2ai-core
+  namespace: argo-cd
+  annotations:
+    # sync after platform is up
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: os2ai
+  source:
+    repoURL: {{ $mergedValues.repoURL }}
+    path: {{ $mergedValues.path }}
+    targetRevision: {{ $mergedValues.targetRevision }}
+    helm:
+      valuesObject:
+        {{- toYaml $mergedValues | nindent 8 }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-cd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+{{- end }}

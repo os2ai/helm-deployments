@@ -1,0 +1,79 @@
+{{- $appDefsYaml := .Files.Get "applications.yaml" }}
+{{- $appDefs := tpl $appDefsYaml $ | fromYamlArray }}
+
+{{- range $appDefs }}
+{{- $appValues := index $.Values .name | default dict -}}
+{{- if ne ($appValues.enabled | toString) "false" }}
+{{- $defaultValues := dict "domain" $.Values.domain "repoURL" $.Values.repoURL "targetRevision" $.Values.targetRevision }}
+{{- $mergedValues := merge (deepCopy $appValues) $defaultValues }}
+{{- $override := index $appValues "override" | default dict }}
+{{- $mergedValues = merge (deepCopy $override) $mergedValues }}
+{{- $mergedValues = unset $mergedValues "override" }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ .name }}
+  namespace: argo-cd
+spec:
+  destinations:
+  - name: in-cluster
+    namespace: {{ .namespace }}
+    server: https://kubernetes.default.svc
+  {{- range $destination := .destinations }}
+  - name: in-cluster
+    namespace: {{ $destination }}
+    server: https://kubernetes.default.svc
+  {{- end }}
+  clusterResourceWhitelist:
+    {{- .clusterResourceWhitelist | default list | toYaml | nindent 4 }}
+  namespaceResourceWhitelist:
+  - group: '*'
+    kind: '*'
+  orphanedResources:
+    warn: false
+  sourceRepos:
+  - {{ $mergedValues.repoURL }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ .name }}
+  namespace: argo-cd
+  {{- if index . "sync-wave" }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ index . "sync-wave" | quote }}
+  {{- end }}
+spec:
+  project: {{ .name }}
+  source:
+    repoURL: {{ $mergedValues.repoURL }}
+    path: applications/{{ $mergedValues.path | default .path | default .name }}
+    targetRevision: {{ $mergedValues.targetRevision }}
+    {{- if .directoryRecurse }}
+    directory:
+      recurse: {{ .directoryRecurse }}
+    {{- end }}
+    helm:
+      {{- if $mergedValues.releaseName }}
+      releaseName: {{ $mergedValues.releaseName }}
+      {{- end }}
+      valuesObject:
+        {{- toYaml (merge (default dict $mergedValues.override) (default dict .valuesObject)) | nindent 8 }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .namespace }}
+  {{- if .ignoreDifferences }}
+  ignoreDifferences: {{ .ignoreDifferences | toYaml | nindent 4 }}
+  {{- end }}
+  syncPolicy:
+    {{- if .automated }}
+    automated: {}
+    {{- end }}
+    syncOptions:
+      - CreateNamespace=true
+    {{- range .syncOptions }}
+      - {{ . }}
+    {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,17 @@
+domain:
+repoURL:
+targetRevision:
+
+cluster-resources: {}
+template-controller: {}
+cloudnative-pg-operator: {}
+redis-operator: {}
+openwebui: {}
+litellm: {}
+tika: {}
+doc-ingestion: {}
+vllm: {}
+searxng: {}
+keycloak-operator: {}
+adgangskomponent: {}
+search-agent: {}

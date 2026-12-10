@@ -1,4 +1,12 @@
 prometheus-stack:
+  # The monitoring.coreos.com CRDs (ServiceMonitor etc.) ship in the crds
+  # subchart; helm only applies them via the upgrade Job. Without it the
+  # stack's own ServiceMonitors fail to apply and sync blocks forever.
+  crds:
+    enabled: true
+    upgradeJob:
+      enabled: true
+
   alertmanager:
     config:
       route:

@@ -1,0 +1,67 @@
+suite: test os2ai parent chart
+templates:
+  - os2ai-core.yaml
+  - os2ai-platform.yaml
+tests:
+  - it: renders one child Application by default (per template)
+    set:
+      domain: example.com
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Application
+      - matchRegex:
+          path: metadata.name
+          pattern: ^os2ai-(core|platform)$
+
+  - it: forwards domain, repoURL and targetRevision to core
+    set:
+      domain: example.com
+      targetRevision: v1.2.3
+    documentSelector:
+      path: metadata.name
+      value: os2ai-core
+    asserts:
+      - equal:
+          path: spec.source.targetRevision
+          value: v1.2.3
+      - equal:
+          path: spec.source.helm.valuesObject.domain
+          value: example.com
+      - equal:
+          path: spec.source.path
+          value: applications/core
+
+  - it: can disable platform (core still renders)
+    set:
+      domain: example.com
+      platform:
+        enabled: false
+    template: os2ai-core.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: os2ai-core
+
+  - it: forwards per-app enable flags into core valuesObject
+    set:
+      domain: example.com
+      core:
+        openwebui:
+          enabled: false
+        litellm:
+          override:
+            replicaCount: 7
+    documentSelector:
+      path: metadata.name
+      value: os2ai-core
+    asserts:
+      - equal:
+          path: spec.source.helm.valuesObject.openwebui.enabled
+          value: false
+      - equal:
+          path: spec.source.helm.valuesObject.litellm.override.replicaCount
+          value: 7
