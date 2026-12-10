@@ -657,6 +657,50 @@ ensure_argocd_ns() {
   $KUBECTL create namespace argo-cd --dry-run=client -o yaml | $KUBECTL apply -f -
 }
 
+# ensure_local_storage - bootstrap clusters (k0s single-node) ship no
+# StorageClass, so ANY chart PVC without an explicit storageClassName
+# (loki, tempo, ...) would never bind. When the cluster has no
+# StorageClass, provide a hostPath-backed default one plus a PV pool.
+# Real clusters ship a default StorageClass and need nothing.
+ensure_local_storage() {
+  [ "$DRY_RUN" = 0 ] || return 0
+  [ "$($KUBECTL get storageclass -o name 2>/dev/null | wc -l)" != 0 ] && return 0
+  log "# no StorageClass in the cluster - creating hostPath default (single-node bootstrap)"
+  # PV pool: several workloads want 10Gi-ish RWO volumes; hostPath
+  # volumes bind 1:1, so pre-create a pool sized for the stack.
+  PV_MANIFESTS=""
+  i=1
+  while [ "$i" -le 6 ]; do
+    PV_MANIFESTS="$PV_MANIFESTS
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bootstrap-hostpath-pv$i
+  annotations:
+    # default binder picks any PV matching the PVC; labels not required
+spec:
+  capacity:
+    storage: 10Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Delete
+  storageClassName: bootstrap-hostpath
+  hostPath:
+    path: /var/lib/bootstrap-pv/pv$i
+    type: DirectoryOrCreate"
+    i=$((i + 1))
+  done
+  printf '%s\n' "apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: bootstrap-hostpath
+  annotations:
+    storageclass.kubernetes.io/is-default-class: \"true\"
+provisioner: kubernetes.io/no-provisioner
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete$PV_MANIFESTS" | apply "bootstrap-storage"
+}
+
 resolve_repo() {
   # remember where the user invoked us: the scaffold must land in THEIR
   # cwd, not wherever the script cd's to find the charts
@@ -1115,33 +1159,9 @@ deploy_git_server() {
   ensure_ns "$GIT_SERVER_NS"
   log "# deploying in-cluster git server ($GIT_SERVER_NS/gitops-git)"
   # bootstrap clusters (k0s single-node, both bare-metal and in-docker)
-  # ship no StorageClass, so the gitops-git PVC would never bind. On
-  # those clusters create a matching hostPath PV (single node, host
-  # path == the container's /var/lib/k0s volume); real clusters have
-  # a default StorageClass and need nothing.
-  if [ "$($KUBECTL get storageclass -o name 2>/dev/null | wc -l)" = 0 ]; then
-    log "# no StorageClass in the cluster - creating hostPath PV for $GIT_SERVER_NS"
-    cat <<EOF | apply "git-server-pv"
-apiVersion: v1
-kind: PersistentVolume
-metadata:
-  name: gitops-git-data
-spec:
-  capacity:
-    storage: 1Gi
-  accessModes: [ReadWriteOnce]
-  persistentVolumeReclaimPolicy: Delete
-  hostPath:
-    path: /var/lib/gitops-git-data
----
-apiVersion: storage.k8s.io/v1
-kind: StorageClass
-metadata:
-  name: gitops-git-hostpath
-provisioner: kubernetes.io/no-provisioner
-volumeBindingMode: WaitForFirstConsumer
-EOF
-  fi
+  # ship no StorageClass; ensure_local_storage (run before this) then
+  # provides a default one and a PV pool, so the PVC below binds there.
+  # Real clusters have a default StorageClass and need nothing.
   cat <<EOF | apply "git-server"
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -1372,6 +1392,7 @@ main() {
   fi
 
   check_cluster
+  ensure_local_storage
   ensure_argocd_ns
   resolve_repo
   provision_watch_namespaces
