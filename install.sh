@@ -972,6 +972,25 @@ platform:
 core:
   enabled: true
 EOF
+  # localhost install = dev: auto-sync the apps that ship
+  # automated: false (heavy images, sealed-secret prerequisites)
+  if [ "$DOMAIN" = "localhost" ]; then
+    cat >> "$GITOPS_PATH/values.yaml" <<'EOF'
+  # dev mode: sync everything automatically
+  openwebui:
+    automated: true
+  litellm:
+    automated: true
+  doc-ingestion:
+    automated: true
+  vllm:
+    automated: true
+  searxng:
+    automated: true
+  adgangskomponent:
+    automated: true
+EOF
+  fi
   cat > "$GITOPS_PATH/templates/project.yaml" <<'EOF'
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
