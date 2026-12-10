@@ -904,7 +904,7 @@ generate_secrets() {
 write_app_yaml() {
   # portable replace: GNU sed -i needs no suffix, BSD sed needs -i ''
   # - do it as write-temp-then-mv instead
-  sed "s|APP_REPO_VALUE|$APP_REPO|; s|APP_REVISION_VALUE|$APP_REVISION|; s|DOMAIN_VALUE|$DOMAIN|; s|TARGET_REVISION_VALUE|$TARGET_REVISION|" \
+  sed "s|APP_REPO_VALUE|$APP_REPO|; s|APP_REVISION_VALUE|$APP_REVISION|; s|DOMAIN_VALUE|$DOMAIN|" \
     "$GITOPS_PATH/templates/app.yaml" > "$GITOPS_PATH/templates/app.yaml.tmp" \
     && mv "$GITOPS_PATH/templates/app.yaml.tmp" "$GITOPS_PATH/templates/app.yaml"
 }
@@ -1013,7 +1013,11 @@ spec:
     helm:
       valuesObject:
         domain: DOMAIN_VALUE
-        targetRevision: TARGET_REVISION_VALUE
+        # child apps (os2ai-core/os2ai-platform) track the same revision
+        # as this app itself: TARGET_REVISION is the gitops repo's
+        # revision, APP_REVISION the app repo's - the child apps live
+        # in the app repo.
+        targetRevision: APP_REVISION_VALUE
         repoURL: APP_REPO_VALUE
         platform:
           enabled: true
