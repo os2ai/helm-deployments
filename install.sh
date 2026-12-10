@@ -364,9 +364,9 @@ install_k0s() {
   K0S_KUBECONFIG="$INVOCATION_DIR/k0s-kubeconfig"
   log "# writing admin kubeconfig to $K0S_KUBECONFIG"
   if [ "$(id -u)" = 0 ]; then
-    k0s kubeconfig admin --out "$K0S_KUBECONFIG"
+    k0s kubeconfig admin > "$K0S_KUBECONFIG"
   else
-    sudo k0s kubeconfig admin --out "$K0S_KUBECONFIG"
+    sudo k0s kubeconfig admin > "$K0S_KUBECONFIG"
     sudo chown "$(id -u):$(id -g)" "$K0S_KUBECONFIG"
   fi
   export KUBECONFIG="$K0S_KUBECONFIG"
