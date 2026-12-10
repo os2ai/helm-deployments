@@ -354,14 +354,15 @@ install_k0s() {
   # ArgoCD's cluster cache in "the server is currently unable to handle
   # the request". Nothing in the os2ai install consumes metrics APIs.
   # A previous run may already have installed the service ("Init already
-  # exists: /etc/systemd/system/k0scontroller.service") - that is fine,
-  # just (re)start it.
+  # exists: /etc/systemd/system/k0scontroller.service") or be running
+  # ("Error: already running") - both are fine, wait_node_ready below
+  # is the real gate.
   if [ "$(id -u)" = 0 ]; then
     k0s install controller --single --disable-components=metrics-server || true
-    k0s start
+    k0s start || true
   else
     sudo k0s install controller --single --disable-components=metrics-server || true
-    sudo k0s start
+    sudo k0s start || true
   fi
   # kubeconfig: write next to the scaffold so it survives the run
   K0S_KUBECONFIG="$INVOCATION_DIR/k0s-kubeconfig"
