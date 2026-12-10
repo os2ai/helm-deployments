@@ -362,14 +362,22 @@ install_k0s() {
   # A previous run may already have installed the service ("Init already
   # exists: /etc/systemd/system/k0scontroller.service") or be running
   # ("Error: already running") - both are fine, wait_node_ready below
-  # is the real gate.
+  # is the real gate. But a service file WITHOUT an initialized control
+  # plane (e.g. k0s reset kept the service file) produces a dead start
+  # and no PKI - detect that and reset the stale unit first.
   if [ "$(id -u)" = 0 ]; then
-    k0s install controller --single --disable-components=metrics-server || true
-    k0s start || true
+    SUDO=""
   else
-    sudo k0s install controller --single --disable-components=metrics-server || true
-    sudo k0s start || true
+    SUDO="sudo"
   fi
+  if [ -f /etc/systemd/system/k0scontroller.service ] \
+     && ! sudo test -s /var/lib/k0s/pki/admin.crt; then
+    log "# stale k0s service without initialized control plane - resetting"
+    $SUDO k0s stop 2>/dev/null || true
+    $SUDO k0s reset 2>/dev/null || true
+  fi
+  $SUDO k0s install controller --single --disable-components=metrics-server || true
+  $SUDO k0s start || true
   # kubeconfig: write next to the scaffold so it survives the run
   K0S_KUBECONFIG="$INVOCATION_DIR/k0s-kubeconfig"
   log "# writing admin kubeconfig to $K0S_KUBECONFIG"
@@ -379,6 +387,7 @@ install_k0s() {
     sudo k0s kubeconfig admin > "$K0S_KUBECONFIG"
     sudo chown "$(id -u):$(id -g)" "$K0S_KUBECONFIG"
   fi
+  [ -s "$K0S_KUBECONFIG" ] || fail "k0s wrote no admin kubeconfig - control plane not initialized (check: sudo k0s status; journalctl -u k0scontroller -e)"
   export KUBECONFIG="$K0S_KUBECONFIG"
   # rebuild KUBECTL so it picks up the new KUBECONFIG (no --kubeconfig
   # flag was given, otherwise we would not be here)
