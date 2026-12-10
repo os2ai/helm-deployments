@@ -897,6 +897,18 @@ generate_secrets() {
 # it to the in-cluster git server itself; with --gitops-repo the user
 # commits+pushes and ArgoCD tracks that repo.
 # ---------------------------------------------------------------------------
+# write_app_yaml - (re)write the scaffolded os2ai Application manifest
+# from the current run's args. Called on fresh scaffolds and on
+# existing ones (so a rerun with e.g. --app-revision updates the
+# deployed Application instead of leaving a stale targetRevision).
+write_app_yaml() {
+  # portable replace: GNU sed -i needs no suffix, BSD sed needs -i ''
+  # - do it as write-temp-then-mv instead
+  sed "s|APP_REPO_VALUE|$APP_REPO|; s|APP_REVISION_VALUE|$APP_REVISION|; s|DOMAIN_VALUE|$DOMAIN|; s|TARGET_REVISION_VALUE|$TARGET_REVISION|" \
+    "$GITOPS_PATH/templates/app.yaml" > "$GITOPS_PATH/templates/app.yaml.tmp" \
+    && mv "$GITOPS_PATH/templates/app.yaml.tmp" "$GITOPS_PATH/templates/app.yaml"
+}
+
 scaffold_gitops() {
   # scaffold in the user's invocation directory, regardless of where the
   # script cd'd to reach the charts
@@ -932,7 +944,10 @@ scaffold_gitops() {
         "$GITOPS_PATH/values.yaml" > "$GITOPS_PATH/values.yaml.tmp" \
         && mv "$GITOPS_PATH/values.yaml.tmp" "$GITOPS_PATH/values.yaml"
     fi
-    return 0
+    # app.yaml is fully derived from the current run's args (repoURL,
+    # path, targetRevision, domain); regenerate it so changed args
+    # (e.g. --app-revision) actually reach the deployed Application
+    write_app_yaml
   fi
   log "# scaffolding os2ai-gitops chart into $PWD/$GITOPS_PATH/"
   mkdir -p "$GITOPS_PATH/templates"
@@ -983,7 +998,7 @@ spec:
   sourceRepos:
   - '*'
 EOF
-  cat > "$GITOPS_PATH/templates/app.yaml" <<EOF
+  cat > "$GITOPS_PATH/templates/app.yaml" <<'EOF'
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -992,14 +1007,14 @@ metadata:
 spec:
   project: os2ai
   source:
-    repoURL: $APP_REPO
+    repoURL: APP_REPO_VALUE
     path: applications/os2ai
-    targetRevision: $APP_REVISION
+    targetRevision: APP_REVISION_VALUE
     helm:
       valuesObject:
-        domain: $DOMAIN
-        targetRevision: $TARGET_REVISION
-        repoURL: $APP_REPO
+        domain: DOMAIN_VALUE
+        targetRevision: TARGET_REVISION_VALUE
+        repoURL: APP_REPO_VALUE
         platform:
           enabled: true
         core:
@@ -1014,6 +1029,7 @@ spec:
     syncOptions:
       - CreateNamespace=true
 EOF
+  write_app_yaml
   cat > "$GITOPS_PATH/templates/seed.yaml" <<EOF
 apiVersion: argoproj.io/v1alpha1
 kind: Application
