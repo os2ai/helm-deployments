@@ -146,9 +146,10 @@ print_banner() {
 # distro package manager (no sudo available: fail with instructions).
 # Checksums verified where upstream publishes them (kubectl, helm).
 #
-# If no cluster is reachable AND no usable kubeconfig exists, a k0s
-# single-node cluster is bootstrapped (official k0s binary, systemd
-# unit, kubeconfig written to <cwd>/k0s-kubeconfig and exported as
+# If no cluster is reachable (also when a kubeconfig exists but its
+# context is unreachable), a k0s single-node cluster is bootstrapped
+# (official k0s binary, systemd unit, kubeconfig written to
+# <cwd>/k0s-kubeconfig and exported as
 # KUBECONFIG for this run and the printed next steps).
 # ---------------------------------------------------------------------------
 ensure_local_bin() {
@@ -1276,11 +1277,14 @@ main() {
 
   # kubectl must exist before cluster detection (bootstrap_dependencies
   # guarantees it). If --kubeconfig was given explicitly, the user owns
-  # the target: no k0s bootstrap. Otherwise: no reachable cluster AND no
-  # usable kubeconfig -> k0s single-node bootstrap.
+  # the target: no k0s bootstrap. Otherwise: no reachable cluster ->
+  # k0s single-node bootstrap (also when a kubeconfig exists but its
+  # context is unreachable, e.g. a stale config on a brand-new VM).
   if [ "$DRY_RUN" = 0 ] && [ "$KUBECTL" = "kubectl" ]; then
-    if ! kubectl version >/dev/null 2>&1 \
-       && ! [ -s "${KUBECONFIG:-$HOME/.kube/config}" ]; then
+    if ! kubectl version >/dev/null 2>&1; then
+      if [ -s "${KUBECONFIG:-$HOME/.kube/config}" ]; then
+        log "# no cluster reachable via ${KUBECONFIG:-$HOME/.kube/config} - ignoring it and bootstrapping k0s"
+      fi
       # TMPDIR_RUN may not exist yet (resolve_repo creates it later);
       # k0s download needs a temp dir now
       if [ -z "$TMPDIR_RUN" ]; then
