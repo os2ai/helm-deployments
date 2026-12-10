@@ -381,6 +381,19 @@ install_k0s() {
   # kubeconfig: write next to the scaffold so it survives the run
   K0S_KUBECONFIG="$INVOCATION_DIR/k0s-kubeconfig"
   log "# writing admin kubeconfig to $K0S_KUBECONFIG"
+  # `k0s start` returns before the control plane has initialized its
+  # PKI; `kubeconfig admin` fails with 'admin PKI file ... not found'
+  # until then. Wait for it (first init can take a couple of minutes).
+  log "# waiting for k0s control plane PKI..."
+  i=0
+  while [ "$i" -lt 24 ]; do
+    if sudo test -s /var/lib/k0s/pki/admin.crt 2>/dev/null; then
+      break
+    fi
+    sleep 5
+    i=$((i + 1))
+  done
+  [ "$i" -lt 24 ] || fail "k0s control plane PKI did not appear in 2 minutes - check: sudo k0s status; journalctl -u k0scontroller -e"
   if [ "$(id -u)" = 0 ]; then
     k0s kubeconfig admin > "$K0S_KUBECONFIG"
   else
