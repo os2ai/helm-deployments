@@ -24,7 +24,7 @@ See [keep a changelog] for information about writing changes to this log.
 
 * ...
 
-## [0.9.0-rc.0] 2026-11-27
+## [0.9.0] 2026-12-16
 
 ### Changed
 
