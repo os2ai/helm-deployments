@@ -2,9 +2,10 @@ apiVersion: v2
 name: litellm
 version: 0.0.4
 dependencies:
-    - name: litellm
-      version: 0.0.6
-      repository: https://itk-dev.github.io/helm-charts
+    - name: litellm-helm
+      alias: litellm
+      version: 1.108.33
+      repository: oci://ghcr.io/berriai
     - name: cluster
       alias: cloudnative-pg
       version: 0.3.1
