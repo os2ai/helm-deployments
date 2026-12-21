@@ -8,7 +8,7 @@ litellm:
     pullPolicy: Always
     # Overrides the image tag whose default is the chart appVersion.
     # tag: "main-latest"
-    tag: "1.109.1"
+    tag: "v1.108.33"
 
   imagePullSecrets: []
   nameOverride: "litellm"
@@ -201,6 +201,8 @@ litellm:
   affinity: {}
 
   db:
+    useExisting: true
+    deployStandalone: false
     endpoint: cloudnative-pg-cluster-rw
     database: litellm
     url: postgresql://$(DATABASE_USERNAME):$(DATABASE_PASSWORD)@$(DATABASE_HOST)/$(DATABASE_NAME)
@@ -212,13 +214,21 @@ litellm:
   # Prisma migration job settings
   # Disabled - using custom migration job template with sync-wave instead of PreSync hook
   migrationJob:
+    # Custom Sync-wave-2 job (templates/migration-job.yaml) handles migrations;
+    # the chart's own job stays off. If ever flipped to true, remove
+    # DISABLE_SCHEMA_UPDATE from envVars below — the chart's job renders
+    # envVars AND injects its own DISABLE_SCHEMA_UPDATE, and duplicate env
+    # names fail the K8s apply (see shllm-gitops incident 2026-12-21).
     enabled: false
 
   # Additional environment variables to be added to the deployment as a map of key-value pairs
-  envVars: {
-      # USE_DDTRACE: "true"
-      LITELLM_MODE: "PRODUCTION"
-  }
+  # DISABLE_SCHEMA_UPDATE: the pre-1.104 image runs `prisma db push
+  # --accept-data-loss` at proxy startup; guard so an old-pod restart after
+  # the migration job applies the new schema cannot drop the new tables.
+  envVars:
+    # USE_DDTRACE: "true"
+    LITELLM_MODE: "PRODUCTION"
+    DISABLE_SCHEMA_UPDATE: "true"
 
   # Additional environment variables to be added to the deployment as a list of k8s env vars
   extraEnvVars: []
