@@ -12,6 +12,32 @@ See [keep a changelog] for information about writing changes to this log.
 
 * ...
 
+## [0.8.2] 2026-12-21
+
+### Security
+
+* litellm: the proxy is bumped from `1.109.1` to `1.108.33`, which fixes
+  five security advisories disclosed 2026-12-18 (GHSA-6g5v-v6mm-qqfv,
+  GHSA-pr9m-xfj5-j534, GHSA-w3rf-r5cc-8jcg, GHSA-9wxp-g93x-vmcv,
+  GHSA-p8hg-wgxh-3m7x) — most critically the mixed-case Content-Type
+  credential exposure (CVSS 9.9) that lets any caller with a valid virtual
+  key read the master key and provider credentials, and the authenticated
+  spend-log SQL injection that escalates to proxy admin. `1.109.1` is not
+  in the fixed set; `1.108.33` is the newest fully-fixed release on the
+  `litellm-database` image.
+* litellm: the chart dependency is moved from the itk-dev fork
+  (`itk-dev/litellm-helm` 0.0.6, a stale 2025-07 snapshot of
+  `BerriAI/litellm-helm`) to upstream `oci://ghcr.io/berriai/litellm-helm`
+  `1.108.33`. Everything the fork customized is expressible in upstream
+  values today: `db.useExisting: true` and `db.deployStandalone: false`
+  keep the proxy pointed at the site's cloudnative-pg cluster (upstream's
+  `deployStandalone` default would deploy a bundled Bitnami postgres
+  instead), and `envVars.DISABLE_SCHEMA_UPDATE: "true"` guards the
+  pre-1.104 startup behavior of running `prisma db push
+  --accept-data-loss`, which would drop the upgraded schema's new tables
+  if an old pod restarted mid-rollout. The custom Sync-wave-2 migration
+  job keeps its own `false` so migrations still run.
+
 ### Added
 
 * ...
@@ -209,7 +235,8 @@ See [keep a changelog] for information about writing changes to this log.
 * Comment out TTS/STT in Open-WebUI as this is not part of the default stack.
 * Disabled SSO in Open-WebUI.
 
-[Unreleased]: https://github.com/os2ai/helm-deployments/compare/0.7.0...HEAD
+[Unreleased]: https://github.com/os2ai/helm-deployments/compare/0.8.2...HEAD
+[0.8.2]: https://github.com/os2ai/helm-deployments/compare/0.8.1...0.8.2
 [0.8.0]: https://github.com/os2ai/helm-deployments/compare/0.7.0...0.8.0
 [0.7.0]: https://github.com/os2ai/helm-deployments/compare/0.6.0...0.7.0
 [0.6.0]: https://github.com/os2ai/helm-deployments/compare/0.5.0...0.6.0
